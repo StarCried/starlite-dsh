@@ -12,6 +12,10 @@ Installing `dsh-starlite` selects `latest`. Check [npm](https://www.npmjs.com/pa
 
 The plugin prepares its matching Windows program automatically. User data is separate from the program cache. No installer, administrator permission, Rust toolchain, or manual EXE path is needed. Existing Inochi2D data is preserved but disabled in this release.
 
+## Updating example models
+
+Plugin upgrades do not replace imported models. Select **Update example model** when an example card offers it; restart DSH if a download is needed, or cancel to keep the current model. Validation and compatibility with existing motion mappings are checked before replacement. Names, mappings and saved adjustments are preserved. Tail defaults are added only where never configured; explicitly disabled or cleared tails stay disabled. Original VRM files are unchanged.
+
 ## The companion does not appear
 
 Check that the active Host/profile has the plugin installed and enabled, Windows has WebView2, and WSL has Windows interoperability if used. Open StarLite settings from the tray. A connected Host will not be displaced: normal shutdown immediately hands over to the first queued Host, or exits StarLite if none is queued. Only unexpected disconnections keep a reconnect period.

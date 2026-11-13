@@ -46,16 +46,18 @@ export interface DesktopSettings {
   preferences: DesktopPreferences;
   models: LibraryModel[];
   activeModelId: string | null;
+  pendingModelUpdates?: string[];
 }
 
 export interface LibraryModel extends InstalledModel {
   id: string;
   title: string;
   adjustments?: ModelAdjustments;
+  tailSwayCustomized?: boolean;
 }
 
 /** Available only when the launcher staged a validated download descriptor. */
-export interface DefaultModelSummary { id: string; title: string }
+export interface DefaultModelSummary { id: string; title: string; sha256?: string }
 
 export interface ModelRemoval {
   settings: DesktopSettings;

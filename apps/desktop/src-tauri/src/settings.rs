@@ -328,6 +328,8 @@ pub struct LibraryModel {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjustments: Option<ModelAdjustments>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tail_sway_customized: bool,
     #[serde(flatten)]
     pub data: InstalledModel,
 }
@@ -339,6 +341,8 @@ pub struct DesktopSettings {
     pub preferences: DesktopPreferences,
     pub models: Vec<LibraryModel>,
     pub active_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_model_updates: Vec<String>,
 }
 
 impl Default for DesktopSettings {
@@ -348,6 +352,7 @@ impl Default for DesktopSettings {
             preferences: DesktopPreferences::default(),
             models: Vec::new(),
             active_model_id: Some(DEFAULT_MODEL_ID.into()),
+            pending_model_updates: Vec::new(),
         }
     }
 }
@@ -412,6 +417,15 @@ impl DesktopSettings {
                 )?;
             }
         }
+        let previous_tail = model
+            .adjustments
+            .as_ref()
+            .and_then(|value| value.tail_sway.as_ref());
+        if serde_json::to_value(previous_tail).ok()
+            != serde_json::to_value(&adjustments.tail_sway).ok()
+        {
+            model.tail_sway_customized = true;
+        }
         model.adjustments = (!adjustments.is_empty()).then_some(adjustments);
         Ok(())
     }
@@ -428,6 +442,7 @@ impl DesktopSettings {
         if self.active_model_id.as_deref() == Some(id) {
             self.active_model_id = None;
         }
+        self.pending_model_updates.retain(|value| value != id);
         Ok(removed)
     }
 }
@@ -710,6 +725,19 @@ pub fn decode_settings(bytes: &[u8]) -> Result<DesktopSettings, String> {
 
 fn validate_settings(settings: &DesktopSettings) -> Result<(), String> {
     validate_preferences(&settings.preferences)?;
+    if settings.pending_model_updates.len() > 2
+        || settings.pending_model_updates.iter().any(|id| {
+            !is_default_model_id(id) || !settings.models.iter().any(|model| &model.id == id)
+        })
+        || settings
+            .pending_model_updates
+            .iter()
+            .collect::<HashSet<_>>()
+            .len()
+            != settings.pending_model_updates.len()
+    {
+        return Err("invalid pending example updates".into());
+    }
     if settings.schema_version != SETTINGS_SCHEMA_VERSION {
         return Err("unsupported settings version".into());
     }
@@ -1041,6 +1069,7 @@ mod tests {
             id: id.into(),
             title: format!("Character {id}"),
             adjustments: None,
+            tail_sway_customized: false,
             data: InstalledModel {
                 backend: ModelBackend::Vrm,
                 model_path: format!("{id}/model.vrm"),
@@ -1344,6 +1373,31 @@ mod tests {
             let patch: PreferencesPatch = serde_json::from_value(value).unwrap();
             assert!(patch.apply(&DesktopPreferences::default()).is_err());
         }
+    }
+
+    #[test]
+    fn clearing_a_tail_is_persisted_and_removing_the_model_cancels_its_update() {
+        let mut current = DesktopSettings::default();
+        let mut model = test_model("weiguang-default");
+        model.adjustments = Some(
+            serde_json::from_value(serde_json::json!({
+                "tailSway":{"rootBone":"Tail","amplitudeDegrees":35,"periodSeconds":10}
+            }))
+            .unwrap(),
+        );
+        current.add_model(model).unwrap();
+        current
+            .pending_model_updates
+            .push("weiguang-default".into());
+        current
+            .set_model_adjustments("weiguang-default", ModelAdjustments::default())
+            .unwrap();
+        let mut restored = decode_settings(&settings_bytes(&current).unwrap()).unwrap();
+        assert!(restored.models[0].tail_sway_customized);
+        assert!(restored.models[0].adjustments.is_none());
+        assert_eq!(restored.pending_model_updates, vec!["weiguang-default"]);
+        restored.remove_model("weiguang-default").unwrap();
+        assert!(restored.pending_model_updates.is_empty());
     }
 
     #[test]

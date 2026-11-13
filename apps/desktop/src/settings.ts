@@ -52,6 +52,7 @@ export async function startSettings(): Promise<void> {
   const activeModel = () => settings.models.find(model => model.id === settings.activeModelId);
   const pendingDownload = () => !activeModel() ? defaultModels.find(model => model.id === settings.activeModelId) : undefined;
   const savedStatus = (otherwise: string) => {
+    if (settings.pendingModelUpdates?.length) return t("重启 DSH 后更新示例模型；现有模型和设置保留。");
     const pending = pendingDownload();
     return pending ? format("重启 DSH 后自动下载{title}资源。", {title:pending.title}) : otherwise;
   };
@@ -65,10 +66,10 @@ export async function startSettings(): Promise<void> {
   const render = () => {
     const model = activeModel();
     adjustmentsPanel.update(model);
-    const signature = JSON.stringify([settings.activeModelId, settings.models.map(({ id, title, backend, animations }) => ({ id, title, backend, count: animations.length }))]);
+    const signature = JSON.stringify([settings.activeModelId, settings.pendingModelUpdates, settings.models.map(({ id, title, backend, animations, sourceSha256 }) => ({ id, title, backend, sourceSha256, count: animations.length }))]);
     if (signature !== displayedLibrary) {
       displayedLibrary = signature;
-      renderLibrary(library, settings.models, defaultModels, settings.activeModelId, selectModel, viewLicense, viewInfo, removeModel, openImport);
+      renderLibrary(library, settings.models, defaultModels, settings.activeModelId, selectModel, viewLicense, viewInfo, removeModel, openImport, settings.pendingModelUpdates ?? [], updateModel);
     }
     // Saving a preference or mapping must not replace the focused field.
     const mappingSignature = JSON.stringify([model?.id, model?.animations]);
@@ -166,6 +167,18 @@ export async function startSettings(): Promise<void> {
   }
   function openImport(): void { void importModel(); }
 
+  async function updateModel(modelId: string, requested: boolean): Promise<void> {
+    adjustmentsPanel.flush();
+    try {
+      await enqueueWrite("update:" + modelId, () => invoke<DesktopSettings>("request_model_update", {modelId, requested}));
+    } catch (reason) {
+      // A queued request may already be durable when local asset validation
+      // fails. Keep its cancel action available without hiding the failure.
+      try { adoptSettings(await invoke<DesktopSettings>("get_settings")); } catch { /* Preserve the original failure. */ }
+      reportFailure(reason);
+    }
+  }
+
   form.addEventListener("submit", event => event.preventDefault());
   form.addEventListener("change", event => {
     const target = event.target;
@@ -234,7 +247,7 @@ export async function startSettings(): Promise<void> {
   } catch (reason) { saveStatus.textContent = t("默认模型尚未就绪"); reportFailure(reason); }
 }
 
-function renderLibrary(host: HTMLElement, models: LibraryModel[], defaults: DefaultModelSummary[], activeModelId: string | null, select: (id: string | null) => void, viewLicense: (id: string) => Promise<void>, viewInfo: (id: string) => Promise<void>, remove: (id: string, title: string) => Promise<void>, add: () => void): void {
+function renderLibrary(host: HTMLElement, models: LibraryModel[], defaults: DefaultModelSummary[], activeModelId: string | null, select: (id: string | null) => void, viewLicense: (id: string) => Promise<void>, viewInfo: (id: string) => Promise<void>, remove: (id: string, title: string) => Promise<void>, add: () => void, pending: string[], update: (id: string, requested: boolean) => Promise<void>): void {
   host.replaceChildren();
   for (const model of models) {
     const card = document.createElement("article");
@@ -253,6 +266,15 @@ function renderLibrary(host: HTMLElement, models: LibraryModel[], defaults: Defa
     info.textContent = t("模型信息"); info.setAttribute("aria-label", model.title + t("的模型信息"));
     info.addEventListener("click", () => { void viewInfo(model.id); });
     actions.append(info, license, removalButton(model.id, model.title, remove));
+    const available = defaults.find(example => example.id === model.id);
+    if (pending.includes(model.id) || available?.sha256 && available.sha256 !== model.sourceSha256) {
+      const updating = pending.includes(model.id);
+      const refresh = document.createElement("button"); refresh.type = "button"; refresh.className = "model-license";
+      refresh.textContent = t(updating ? "取消更新" : "更新示例模型");
+      refresh.title = t(updating ? "重启 DSH 后下载并更新；取消后继续使用当前模型。" : "更新模型文件并补齐未配置的摆尾，保留动作映射和已保存的调节。需要下载时，重启 DSH 完成。");
+      refresh.addEventListener("click", () => { void update(model.id, !updating); });
+      actions.prepend(refresh);
+    }
     card.append(button, actions); host.append(card);
   }
   for (const model of defaults.filter(item => !models.some(installed => installed.id === item.id))) {

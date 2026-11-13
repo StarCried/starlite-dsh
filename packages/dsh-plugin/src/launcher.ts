@@ -52,7 +52,7 @@ export async function launchWindowsPet(connection: PetConnection, options: Launc
   if (!host) throw new Error("StarLite requires a Windows x64 or WSL2 x64 DSH Host");
   const paths = host === "windows" ? win32 : posix;
   options.signal?.throwIfAborted();
-  let executable: string;
+  let executable = "";
   const override = process.env.DSH_INOCHI2D_PET_EXE;
   if (override !== undefined) {
     const local = validateExecutableOverride(override);
@@ -67,20 +67,22 @@ export async function launchWindowsPet(connection: PetConnection, options: Launc
     const localCache = host === "windows" ? windowsCache : (await execFileText("wslpath", ["-u", windowsCache], options.signal)).trim();
     const roaming = host === "windows" ? windowsDirectories[1]! : (await execFileText("wslpath", ["-u", windowsDirectories[1]!], options.signal)).trim();
     if (host === "wsl" && (!validPosixDirectory(localCache) || !validPosixDirectory(roaming))) throw new Error("invalid Windows application directories");
-    const defaultModelId = await defaultModelToAcquire(paths.join(roaming, "com.starcried.dsh-inochi2d-pet", "settings.json"));
+    const defaultModelIds = await defaultModelsToAcquire(paths.join(roaming, "com.starcried.dsh-inochi2d-pet", "settings.json"));
     const metadata: unknown = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
     if (typeof metadata !== "object" || metadata === null || !("version" in metadata) || typeof metadata.version !== "string") {
       throw new Error("invalid StarLite plugin package version");
     }
-    const prepared = await prepareEmbeddedCompanion({
-      assetDirectory: fileURLToPath(new URL("../assets/windows-x64/", import.meta.url)),
-      cacheDirectory: paths.join(localCache, "StarCried", "StarLite", "companions"),
-      expectedVersion: metadata.version,
-      defaultModelId,
-      ...(options.signal ? {signal: options.signal} : {}),
-    });
-    executable = prepared.executable;
-    if (defaultModelId && !prepared.defaultModelReady) options.onDefaultModelFailure?.();
+    for (const defaultModelId of defaultModelIds.length ? defaultModelIds : [null]) {
+      const prepared = await prepareEmbeddedCompanion({
+        assetDirectory: fileURLToPath(new URL("../assets/windows-x64/", import.meta.url)),
+        cacheDirectory: paths.join(localCache, "StarCried", "StarLite", "companions"),
+        expectedVersion: metadata.version,
+        defaultModelId,
+        ...(options.signal ? {signal: options.signal} : {}),
+      });
+      executable = prepared.executable;
+      if (defaultModelId && !prepared.defaultModelReady) options.onDefaultModelFailure?.();
+    }
   }
   if ((host === "windows" && validateExecutableOverride(executable) !== executable)
     || (host === "wsl" && (!validPosixDirectory(executable) || posix.basename(executable).toLowerCase() !== "dsh-inochi2d-pet.exe"))) {
@@ -121,39 +123,39 @@ function validPosixDirectory(path: string): boolean {
 }
 
 /** Read only acquisition policy; native import/loading owns model validation. */
-export async function defaultModelToAcquire(path: string): Promise<DefaultModelId | null> {
+export async function defaultModelsToAcquire(path: string): Promise<DefaultModelId[]> {
   const maximum = 4 * 1024 * 1024;
   try {
     const info = await lstat(path);
-    if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > maximum) return null;
+    if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > maximum) return [];
     const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const opened = await file.stat();
-      if (!opened.isFile() || opened.size !== info.size) return null;
+      if (!opened.isFile() || opened.size !== info.size) return [];
       const bytes = Buffer.alloc(info.size + 1);
       const result = await file.read(bytes, 0, bytes.length, 0);
-      if (result.bytesRead !== info.size) return null;
+      if (result.bytesRead !== info.size) return [];
       const value: unknown = JSON.parse(bytes.subarray(0, result.bytesRead).toString("utf8"));
-      if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-      if (!("schemaVersion" in value)) return null;
+      if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
+      if (!("schemaVersion" in value)) return [];
       if (value.schemaVersion === 4) {
-        if (!("activeModelId" in value) || !isDefaultModelId(value.activeModelId)) return null;
-        // Match native needs_default: an installed example is already in the
-        // user's model library. A new EXE cache must not download it again or
-        // delay every launch until the network request times out. Do not follow
-        // paths from this metadata; the desktop validates files when loading.
-        if ("models" in value && Array.isArray(value.models) && value.models.some(model =>
-          typeof model === "object" && model !== null && !Array.isArray(model)
-          && "id" in model && model.id === value.activeModelId)) return null;
-        return value.activeModelId;
+        const models = "models" in value && Array.isArray(value.models) ? value.models : [];
+        const installed = (id: string) => models.some(model => typeof model === "object" && model !== null && !Array.isArray(model) && "id" in model && model.id === id);
+        // An explicit model-card update may download an installed example.
+        // Ordinary starts still avoid networking for installed characters.
+        const updates = "pendingModelUpdates" in value ? value.pendingModelUpdates : [];
+        if (!Array.isArray(updates) || updates.length > 2 || !updates.every(id => isDefaultModelId(id) && installed(id))) return [];
+        const requested = new Set<DefaultModelId>(updates);
+        if ("activeModelId" in value && isDefaultModelId(value.activeModelId) && !installed(value.activeModelId)) requested.add(value.activeModelId);
+        return [...requested];
       }
-      if (![1, 2, 3].includes(value.schemaVersion as number)) return null;
+      if (![1, 2, 3].includes(value.schemaVersion as number)) return [];
       const preferences = "preferences" in value ? value.preferences : undefined;
-      if (typeof preferences === "object" && preferences !== null && "modelEnabled" in preferences) return preferences.modelEnabled === true ? "weiguang-default" : null;
-      return "weiguang-default";
+      if (typeof preferences === "object" && preferences !== null && "modelEnabled" in preferences) return preferences.modelEnabled === true ? ["weiguang-default"] : [];
+      return ["weiguang-default"];
     } finally { await file.close(); }
   } catch (error) {
-    return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT" ? "weiguang-default" : null;
+    return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT" ? ["weiguang-default"] : [];
   }
 }
 

@@ -2,6 +2,7 @@
 pub fn english(source: &str) -> &str {
     match source {
         "无法读取示例模型目录。" => "Could not read the example catalog.",
+        "请选择已安装的示例模型。" => "Select an installed example model.",
         "模型检查失败，请重试。" => "Model inspection failed. Please retry.",
         "模型移除失败，请重试。" => "Could not remove the model. Please retry.",
         "无法读取模型许可，请重试。" => "Could not read the model license. Please retry.",

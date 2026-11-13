@@ -50,6 +50,18 @@ async fn prepare_model(app: AppHandle) -> Result<settings::DesktopSettings, Stri
 }
 
 #[tauri::command]
+async fn request_model_update(
+    app: AppHandle,
+    model_id: String,
+    requested: bool,
+) -> Result<settings::DesktopSettings, String> {
+    mutate_model_settings(app, move |app| {
+        default_model::request_update(app, model_id, requested)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn select_model(
     app: AppHandle,
     model_id: Option<String>,
@@ -218,6 +230,7 @@ pub fn run() {
             get_default_models,
             inspect_model,
             prepare_model,
+            request_model_update,
             select_model,
             remove_model,
             update_preferences,

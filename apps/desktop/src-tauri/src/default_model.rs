@@ -50,6 +50,7 @@ struct CatalogDescriptor {
 pub struct DefaultModelSummary {
     id: String,
     title: String,
+    sha256: String,
 }
 
 pub fn available_models() -> Result<Vec<DefaultModelSummary>, String> {
@@ -58,12 +59,42 @@ pub fn available_models() -> Result<Vec<DefaultModelSummary>, String> {
         .map(|model| DefaultModelSummary {
             id: model.id,
             title: model.title,
+            sha256: model.sha256,
         })
         .collect())
 }
 
 pub fn prepare_model(app: &AppHandle) -> Result<DesktopSettings, String> {
-    let current = settings::load(app);
+    let mut current = settings::load(app);
+    if !current.pending_model_updates.is_empty() {
+        let parent = default_parent()?;
+        let descriptors = read_descriptors(&parent)?;
+        for id in current.pending_model_updates.clone() {
+            let Some(descriptor) = descriptors.iter().find(|entry| entry.id == id) else {
+                continue;
+            };
+            if model_missing(&parent, descriptor)? {
+                continue;
+            }
+            let mut prepared = checked_model(&parent, descriptor)?;
+            let Some(previous) = current.models.iter().find(|entry| entry.id == id) else {
+                continue;
+            };
+            if let Some(data) = &previous.data.vrm {
+                let sources: Vec<_> = data
+                    .animations
+                    .iter()
+                    .filter(|entry| entry.name != "StarLiteIdle")
+                    .cloned()
+                    .collect();
+                if !sources.is_empty() {
+                    prepared = vrm::inspect(&parent.join(&descriptor.file), &sources, None)?;
+                }
+            }
+            current =
+                model::replace_example(app, current, &id, prepared, descriptor.license.clone())?;
+        }
+    }
     if !needs_default(&current) {
         return Ok(current);
     }
@@ -72,6 +103,38 @@ pub fn prepare_model(app: &AppHandle) -> Result<DesktopSettings, String> {
         .clone()
         .ok_or(crate::locale::message(DEFAULT_ERROR))?;
     prepare_default(app, current, &id)
+}
+
+pub fn request_update(
+    app: &AppHandle,
+    id: String,
+    requested: bool,
+) -> Result<DesktopSettings, String> {
+    let mut current = settings::load(app);
+    if !settings::is_default_model_id(&id) || !has_model(&current, &id) {
+        return Err(crate::locale::message("请选择已安装的示例模型。").into());
+    }
+    let descriptors = read_descriptors(&default_parent()?)?;
+    let Some(descriptor) = descriptors.iter().find(|entry| entry.id == id) else {
+        return Err(crate::locale::message("无法读取示例模型目录。").into());
+    };
+    current.pending_model_updates.retain(|value| value != &id);
+    if requested
+        && current
+            .models
+            .iter()
+            .any(|model| model.id == id && model.data.source_sha256 != descriptor.sha256)
+    {
+        current.pending_model_updates.push(id);
+    }
+    settings::store(app, &current)?;
+    // Apply an already verified local download immediately; otherwise the Host
+    // reuses its normal bounded acquisition pipeline on the next start.
+    if requested {
+        prepare_model(app)
+    } else {
+        Ok(current)
+    }
 }
 
 fn needs_default(current: &DesktopSettings) -> bool {

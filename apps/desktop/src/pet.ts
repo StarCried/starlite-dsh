@@ -497,6 +497,12 @@ export async function startPet(): Promise<void> {
     onDisconnected() {
       beginOfflineCountdown();
     },
+    onHostStopped() {
+      closing = true;
+      if (offlineTimer) clearTimeout(offlineTimer);
+      offlineTimer = undefined;
+      void invoke("exit_app");
+    },
     onConflict() {
       void message(t("桌宠已连接另一个 DSH Host，当前不会切换。\n\n已保留第一个等待连接的 Host。原 Host 正常退出后会立即接管；异常断线则保留 60 秒重连期。原 Host 恢复时继续使用原连接。停滞连接最多需要 45 秒检测。后续启动不会覆盖等待中的 Host。"), {title:t("StarLite for DSH · 等待连接"),kind:"info"}).catch(()=>{});
     },

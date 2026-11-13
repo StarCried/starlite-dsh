@@ -14,7 +14,7 @@ The plugin prepares its matching Windows program automatically. User data is sep
 
 ## The companion does not appear
 
-Check that the active Host/profile has the plugin installed and enabled, Windows has WebView2, and WSL has Windows interoperability if used. Open StarLite settings from the tray. A connected second Host will not be displaced; stop the original Host and allow its reconnect period to end.
+Check that the active Host/profile has the plugin installed and enabled, Windows has WebView2, and WSL has Windows interoperability if used. Open StarLite settings from the tray. A connected Host will not be displaced: normal shutdown immediately hands over to the first queued Host, or exits StarLite if none is queued. Only unexpected disconnections keep a reconnect period.
 
 An example marked **Pending download** needs a DSH restart. Check access to the pinned HTTPS source if downloading fails. Existing user models remain unchanged.
 

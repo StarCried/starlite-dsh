@@ -7,7 +7,8 @@
   It is not a general desktop-pet framework. Do not silently replace a live
   Host connection when another profile or installation starts.
 - An explicit `host-stopped` terminal event on the authenticated current SSE
-  stream releases ownership immediately and adopts the first queued successor.
+  stream releases ownership immediately and adopts the first queued successor,
+  or exits the companion immediately when no successor is queued.
   Unexpected EOF/errors retain the 60-second lease; disconnected arrivals queue
   silently, and only a live connected Host conflict warns. Never infer shutdown
   from a timeout. Pause the retained renderer while offline and reuse it on

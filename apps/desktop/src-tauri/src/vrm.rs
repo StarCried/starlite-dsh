@@ -2255,7 +2255,7 @@ mod tests {
             json!({"idle":{"unknownAngle":30}}),
             json!({"idle":{"wristLiftDegrees":"30"}}),
             json!({"idle":{"wristLiftDegrees":46}}),
-            json!({"gaze":{"headStrength":2.1}}),
+            json!({"gaze":{"headStrength":2.67}}),
             json!({"gaze":{"eyeStrength":-1}}),
             json!({"gaze":{"smoothingMs":0}}),
         ] {

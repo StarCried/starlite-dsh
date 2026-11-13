@@ -47,3 +47,5 @@ With **Environment lighting** also enabled, outlines show the actual sample regi
 ## Reporting a problem
 
 Include StarLite and DSH versions, Windows version, Desktop/CLI/Web/WSL mode, display scaling, reproducible steps, and whether the issue also affects a fresh example. Keep API keys, prompts, session logs, and private models out of public issues. English and Chinese reports are welcome.
+
+Head sensitivity ranges from 0% to 200%, with a 100% default. The old 200% response is now labeled 150%; the new maximum is equivalent to the old 267%. Explicit saved values retain their response. Eye following and angular limits are unchanged.

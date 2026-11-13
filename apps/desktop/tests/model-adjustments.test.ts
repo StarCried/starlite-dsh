@@ -84,6 +84,18 @@ it("reports failed persistence and restores the saved live values", async () => 
   expect(host.textContent).toContain("调节未保存，已恢复保存的设置");
 });
 
+it("rescales the head slider without rewriting saved strengths or eye settings", async () => {
+  await open();
+  expect(field("headStrength").previousElementSibling?.textContent).toBe("100%");
+  panel.update({...structuredClone(model),adjustments:{gaze:{headStrength:2,eyeStrength:1}}});
+  expect(field("headStrength").previousElementSibling?.textContent).toBe("150%");
+  expect(field("eyeStrength").previousElementSibling?.textContent).toBe("100%");
+  expect(persist).not.toHaveBeenCalled();
+  edit("headStrength",8/3,"change");
+  expect(persist).toHaveBeenLastCalledWith("first",{gaze:{headStrength:8/3,eyeStrength:1}});
+  expect(field("headStrength").previousElementSibling?.textContent).toBe("200%");
+});
+
 it("edits tail sway separately from the idle pose and restores model-local values", async () => {
   panel.update({...structuredClone(model),mappings:{...model.mappings,idle:"AuthoredIdle"}});await open();
   expect(field("amplitudeDegrees").disabled).toBe(true);

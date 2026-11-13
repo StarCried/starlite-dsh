@@ -11,7 +11,7 @@ const FIELDS: readonly AdjustmentField[] = [
   {group:"idle",key:"palmTwistDegrees",label:"掌心朝向",min:-45,max:45,step:1,initial:0,capability:"idle",unit:"angle"},
   {group:"idle",key:"wristLiftDegrees",label:"手腕抬高",min:-45,max:45,step:1,initial:0,capability:"idle",unit:"angle"},
   {group:"idle",key:"handCurl",label:"手部张合",min:0,max:1,step:.01,initial:.25,capability:"fingers",unit:"percent"},
-  {group:"gaze",key:"headStrength",label:"转头灵敏度",min:0,max:2,step:.05,initial:1,capability:"head",unit:"percent"},
+  {group:"gaze",key:"headStrength",label:"转头灵敏度",min:0,max:8/3,step:1/15,initial:4/3,capability:"head",unit:"percent"},
   {group:"gaze",key:"eyeStrength",label:"眼球灵敏度",min:0,max:2,step:.05,initial:1,capability:"eyes",unit:"percent"},
   {group:"idle",key:"elbowBendDegrees",label:"肘部弯曲",min:-20,max:45,step:1,initial:0,capability:"idle",unit:"angle",advanced:true},
   {group:"gaze",key:"smoothingMs",label:"跟随平滑时间",min:20,max:1000,step:10,initial:100,capability:"tracking",unit:"time",advanced:true},
@@ -165,7 +165,7 @@ export class ModelAdjustmentsPanel {
     for (const [field, row] of this.#rows) {
       const value = record(this.#draft, field.group)?.[field.key] as number | undefined;
       row.input.value = String(value ?? field.initial);
-      row.output.textContent = field.key === "handCurl" && value === undefined ? t("原动作") : field.unit === "angle" ? `${value ?? field.initial}°` : field.unit === "time" ? `${value ?? field.initial} ms` : field.unit === "seconds" ? `${value ?? field.initial} s` : `${Math.round((value ?? field.initial) * 100)}%`;
+      row.output.textContent = field.key === "handCurl" && value === undefined ? t("原动作") : field.unit === "angle" ? `${value ?? field.initial}°` : field.unit === "time" ? `${value ?? field.initial} ms` : field.unit === "seconds" ? `${value ?? field.initial} s` : `${Math.round((value ?? field.initial) * (field.key === "headStrength" ? 75 : 100))}%`;
       const allowed = field.capability === "tail" ? !!this.#draft.tailSway : !!caps && (field.capability === "idle" ? builtIn : field.capability === "fingers" ? builtIn && fingers > 0 : field.capability === "eyes" ? caps.lookAt.eyes : field.capability === "head" ? caps.lookAt.head : caps.lookAt.head || caps.lookAt.eyes);
       row.input.disabled = !allowed; row.reset.disabled = value === undefined;
       if (field.capability === "tail") { row.hint.textContent = ""; continue; }

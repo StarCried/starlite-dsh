@@ -279,7 +279,7 @@ impl ModelAdjustments {
             ("wristLiftDegrees", idle.wrist_lift_degrees, -45.0, 45.0),
             ("handCurl", idle.hand_curl, 0.0, 1.0),
             ("elbowBendDegrees", idle.elbow_bend_degrees, -20.0, 45.0),
-            ("headStrength", gaze.head_strength, 0.0, 2.0),
+            ("headStrength", gaze.head_strength, 0.0, 8.0 / 3.0),
             ("eyeStrength", gaze.eye_strength, 0.0, 2.0),
             ("smoothingMs", gaze.smoothing_ms, 20.0, 1000.0),
             (
@@ -1530,7 +1530,7 @@ mod tests {
             serde_json::json!({"idle":{"wristLiftDegrees":45.01}}),
             serde_json::json!({"idle":{"elbowBendDegrees":-21}}),
             serde_json::json!({"idle":{"handCurl":1.01}}),
-            serde_json::json!({"gaze":{"headStrength":2.1}}),
+            serde_json::json!({"gaze":{"headStrength":2.67}}),
             serde_json::json!({"gaze":{"eyeStrength":-0.1}}),
             serde_json::json!({"gaze":{"smoothingMs":0}}),
             serde_json::json!({"tailSway":{"rootBone":""}}),

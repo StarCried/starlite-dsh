@@ -26,6 +26,8 @@ For a damaged program cache, fully exit DSH and StarLite, open `%LOCALAPPDATA%\S
 
 ## Model, pose, or tracking problems
 
+Head sensitivity ranges from 0% to 200%, with a 100% default. The old 200% response is now labeled 150%; the new maximum is equivalent to the old 267%. Explicit saved values retain their response. Eye following and angular limits are unchanged.
+
 Open **Model information** for capabilities and resource counts. Triangle color is a single reference threshold, not an overall quality rank or measured FPS.
 
 Check actual VRM humanoid, blink, and lookAt bindings. Correct filenames or bone names alone are insufficient. Missing optional eyes/blinks disable only those behaviors. **Pose and tracking** calibrates the bundled idle for a model's proportions. The three built-in gestures (`StarLiteCuriousPeek`, `StarLiteHappyWave`, `StarLiteSleepyStartle`) start and end from the selected Idle pose, including its calibration when using the bundled idle. The active wave retains its authored elbow and finger motion. Embedded and imported motions remain unchanged. Reset controls individually when needed.
@@ -38,7 +40,7 @@ Show bubbles off hides all bubbles while preserving animation. Hide session cont
 
 Double-click should open the existing official Desktop app or the CLI/Web interface, not launch another Host. Report the exact DSH installation/version, profile, and error if it does not.
 
-Billing requires an official DeepSeek API key configured in DSH, not merely a desktop account login. Unsupported gateways and incomplete pricing are marked rather than guessed. No paid inference request is necessary to test basic interaction or balance access.
+Billing prefers the signed-in DeepSeek account through DSH’s official account service. Without account access, a supported official DeepSeek API key can query API balance. Account spending remains on DSH’s usage page; the daily estimate applies only to API-key mode. No paid inference request is needed for these checks.
 
 ## Show debug info
 
@@ -52,4 +54,3 @@ With **Environment lighting** also enabled, outlines show the actual sample regi
 
 Include StarLite and DSH versions, Windows version, Desktop/CLI/Web/WSL mode, display scaling, reproducible steps, and whether the issue also affects a fresh example. Keep API keys, prompts, session logs, and private models out of public issues. English and Chinese reports are welcome.
 
-Head sensitivity ranges from 0% to 200%, with a 100% default. The old 200% response is now labeled 150%; the new maximum is equivalent to the old 267%. Explicit saved values retain their response. Eye following and angular limits are unchanged.

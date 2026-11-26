@@ -23,4 +23,4 @@
   Record verification evidence and its limits accurately.
 - Run focused tests and appropriate checks. Do not rerun native builds for prose
   changes or call historical manual checks a fresh full validation.
-- Keep commits focused; follow the current task's commit/push instructions.
+- Keep commits focused. Automatically commit after completing a self-contained task or feature (and passing focused checks); if user changes are present in the worktree, confirm with the user before committing them. Pushing still requires explicit authorization.

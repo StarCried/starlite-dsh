@@ -1,5 +1,19 @@
 # 版本变化
 
+## 0.3.0
+
+### Minor Changes
+
+- e032873: Add explicit, validated example-model updates that preserve mappings and preferences, fill missing tail defaults, and respect disabled or cleared tail settings.
+- 364d721: Expand head-following sensitivity: the former 200% response is now 150%, with a higher 200% maximum. Preserve the response of explicitly saved values and all eye-following settings.
+- dbaa5d7: Share a Windows companion across DSH, Codex and other local agents. Show the active agent, unread activity and work bubbles, with exclusive character control. Ship the MCP and lifecycle bridge with the plugin and update Weiguang’s facial expressions.
+
+### Patch Changes
+
+- 07b62df: Connect local Codex lifecycle hooks to StarLite work bubbles for thinking, tool use, completion and interruption.
+- 56ed445: Restore timed and continued question bubbles on DSH's list-based agent registry while retaining compatibility with older Hosts. Exclude subagent sessions without hiding ordinary forked conversations.
+- 6a6bbc9: Exit the companion immediately when DSH stops normally and no other Host is queued. Keep the reconnect grace period for unexpected disconnections.
+
 ## 0.2.0
 
 ### Minor Changes

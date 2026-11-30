@@ -281,15 +281,25 @@ export async function startPet(): Promise<void> {
           ...(controller&&model&&modelRevision?{model:{revision:modelRevision,title:model.title.slice(0,120),animations:controller.getAnimations().slice(0,256).map(clip=>({name:clip.name,durationMs:clip.durationMs}))}}:{}),
           preferences:{bubblesVisible:p.bubblesVisible!==false&&!p.privacyMode,pointerEnabled:temporaryPointer??p.pointerEnabled!==false,scale:temporaryScale??p.scale}};
         const fingerprint=JSON.stringify(report);
-        const externalBusy=controlChannel==="dsh"&&Boolean(presenter?.busy);
-        const hubFingerprint=`${externalBusy}:${fingerprint}`;
+        const dshBusy=controlChannel==="dsh"&&Boolean(presenter?.busy);
+        const hubBusy=controlChannel==="hub"&&Boolean(presenter?.busy);
+        const hubFingerprint=`${dshBusy}:${fingerprint}`;
         if(hubFingerprint!==lastHubControlReport){
-          await invoke("hub_report_control_desktop",{report,externalBusy}).catch(()=>{});
+          await invoke("hub_report_control_desktop",{report,externalBusy:dshBusy}).catch(()=>{});
           lastHubControlReport=hubFingerprint;
         }
-        if(dshConnected&&connection&&fingerprint!==lastDshControlReport){
-          await connection.reportControl(report);
-          lastDshControlReport=fingerprint;
+        const dshReport:ControlDesktopReport=hubBusy?{...report,externalBusy:true}:report;
+        const dshFingerprint=JSON.stringify(dshReport);
+        if(dshConnected&&connection&&dshFingerprint!==lastDshControlReport){
+          try{
+            await connection.reportControl(dshReport);
+          }catch{
+            // Older DSH Hosts reject the optional externalBusy field; fall back
+            // to the legacy report shape so existing DSH installations stay working.
+            if(hubBusy)await connection.reportControl(report);
+            else throw Error("control report failed");
+          }
+          lastDshControlReport=dshFingerprint;
         }
       }}catch{lastDshControlReport="";}finally{controlReportSending=false;}
     })();
@@ -333,8 +343,13 @@ export async function startPet(): Promise<void> {
     },
     changed:()=>{if(!presenter?.busy)controlChannel=undefined;quickMenu?.refresh();restoreAutomatic();syncRendering();},
     ack:async value=>{
-      if(controlChannel==="hub")await invoke("hub_ack_control",{ack:value}).catch(()=>{});
-      else await connection?.acknowledgeControl(value);
+      if(controlChannel==="hub"){
+        await invoke("hub_ack_control",{ack:value}).catch(()=>{});
+      }else if(connection){
+        await connection.acknowledgeControl(value).catch(async()=>{
+          if(value.reason==="busy")await connection!.acknowledgeControl({...value,reason:"unavailable"});
+        });
+      }
     },
     release:async value=>{
       if(controlChannel==="hub")await invoke("hub_release_control",{release:value}).catch(()=>{});
@@ -542,17 +557,20 @@ export async function startPet(): Promise<void> {
   connection = new StatusConnection({
     onControl(frame) {
       if (controlChannel === "hub" && presenter?.busy) {
-        void connection?.acknowledgeControl({
-          controlVersion: 1,
+        const ack = {
+          controlVersion: 1 as const,
           leaseId: frame.leaseId,
           commandId: frame.commandId,
-          status: "rejected",
-          reason: "unavailable",
-        }).catch(() => {});
+          status: "rejected" as const,
+          reason: "busy" as const,
+        };
+        void connection?.acknowledgeControl(ack).catch(() =>
+          connection?.acknowledgeControl({ ...ack, reason: "unavailable" }).catch(() => {}),
+        );
         return;
       }
       if (frame.kind === "acquire" && !presenter?.busy) controlChannel = "dsh";
-      presenter?.receive(frame);
+      presenter?.receive(frame, "dsh");
     },
     onSnapshot(snapshot) {
       sources.updateDshSnapshot(snapshot);
@@ -565,8 +583,8 @@ export async function startPet(): Promise<void> {
     onDisconnected() {
       dshConnected = false;
       lastDshControlReport = "";
+      presenter?.disconnect("dsh");
       if (controlChannel === "dsh") {
-        presenter?.disconnect();
         controlChannel = undefined;
       }
       sources.setDshConnected(false);
@@ -580,8 +598,8 @@ export async function startPet(): Promise<void> {
     onHostStopped() {
       dshConnected = false;
       lastDshControlReport = "";
+      presenter?.disconnect("dsh");
       if (controlChannel === "dsh") {
-        presenter?.disconnect();
         controlChannel = undefined;
       }
       sources.setDshConnected(false);
@@ -620,13 +638,13 @@ export async function startPet(): Promise<void> {
           leaseId: payload.leaseId,
           commandId: payload.commandId,
           status: "rejected",
-          reason: "unavailable",
+          reason: "busy",
         },
       }).catch(() => {});
       return;
     }
     if (payload.kind === "acquire" && !presenter?.busy) controlChannel = "hub";
-    presenter?.receive(payload);
+    presenter?.receive(payload, "hub");
   });
 
   const existingHubSources = await invoke<HubSourceSummary[]>("hub_active_sources")

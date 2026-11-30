@@ -2244,6 +2244,132 @@ fn select_best_window_index(
     Some(best_idx)
 }
 
+fn extract_msix_package_family_name(exe_path: &Path) -> Option<String> {
+    let mut saw_windows_apps = false;
+    for component in exe_path.components() {
+        let part = component.as_os_str().to_str()?;
+        if saw_windows_apps {
+            let (prefix, publisher_id) = part.split_once("__")?;
+            let package_name = prefix.split('_').next()?;
+            if package_name.is_empty() || publisher_id.is_empty() {
+                return None;
+            }
+            let family = format!("{package_name}_{publisher_id}");
+            if family
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return Some(family);
+            }
+            return None;
+        }
+        if part.eq_ignore_ascii_case("WindowsApps") {
+            saw_windows_apps = true;
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn shell_execute_open(target: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: HWND,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let file: Vec<u16> = std::ffi::OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result > 32
+}
+
+#[cfg(windows)]
+fn activate_running_tray_agent(
+    agent: &str,
+    hints: &ProcessFocusHints,
+    table: &HashMap<u32, (u32, String)>,
+) -> bool {
+    // Only wake an already-running process out of the system tray; never cold-launch a closed app.
+    let mut matching_pids: Vec<u32> = hints
+        .ancestor_pids
+        .iter()
+        .copied()
+        .filter(|pid| table.contains_key(pid))
+        .collect();
+    for (&pid, (_, name)) in table {
+        let matches_hint = hints.app_exes.iter().any(|exe| exe == name);
+        let matches_known = known_agent_fallback_exes(agent).iter().any(|&exe| {
+            name == exe && (agent != "codex" || exe != "chatgpt.exe" || is_codex_process_path(pid))
+        });
+        if (matches_hint || matches_known) && !matching_pids.contains(&pid) {
+            matching_pids.push(pid);
+        }
+    }
+    if matching_pids.is_empty() {
+        return false;
+    }
+
+    if agent == "dsh" {
+        if shell_execute_open("dsh://open") {
+            return true;
+        }
+        for pid in &matching_pids {
+            if let Some(path) = query_process_image_path(*pid) {
+                if let Some(s) = path.to_str() {
+                    if shell_execute_open(s) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    if agent == "codex" {
+        for pid in &matching_pids {
+            if let Some(path) = query_process_image_path(*pid) {
+                if let Some(family) = extract_msix_package_family_name(&path) {
+                    if shell_execute_open(&format!("shell:AppsFolder\\{family}!App")) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if shell_execute_open("shell:AppsFolder\\OpenAI.Codex_2p2nqsd0c76g0!App") {
+            return true;
+        }
+        return shell_execute_open("codex://");
+    }
+
+    false
+}
+
 #[cfg(windows)]
 fn focus_agent_window(
     hints: &ProcessFocusHints,
@@ -2255,21 +2381,26 @@ fn focus_agent_window(
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindow,
         GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER,
-        SW_RESTORE, WS_EX_TOOLWINDOW,
+        IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+        GW_OWNER, SW_RESTORE, SW_SHOW, WS_CAPTION, WS_EX_TOOLWINDOW,
     };
 
     let table = snapshot_processes();
     let live_chain = collect_ancestor_chain(&hints.ancestor_pids, &table);
     let merged = merge_focus_hints(live_chain, hints);
 
-    // Collect every visible, unowned, titled, non-toolwindow top-level window once in Z-order.
-    let mut windows: Vec<(u32, HWND, String)> = Vec::new();
+    // Collect every unowned, titled, non-toolwindow top-level window once in Z-order,
+    // separating visible windows from tray-hidden app windows (`SW_HIDE`).
+    struct EnumBucket {
+        visible: Vec<(u32, HWND, String)>,
+        hidden: Vec<(u32, HWND, String)>,
+    }
+    let mut buckets = EnumBucket {
+        visible: Vec::new(),
+        hidden: Vec::new(),
+    };
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let windows = &mut *(lparam as *mut Vec<(u32, HWND, String)>);
-        if IsWindowVisible(hwnd) == 0 {
-            return 1;
-        }
+        let buckets = &mut *(lparam as *mut EnumBucket);
         if !GetWindow(hwnd, GW_OWNER).is_null() {
             return 1;
         }
@@ -2280,6 +2411,13 @@ fn focus_agent_window(
         let len = GetWindowTextLengthW(hwnd);
         if len <= 0 {
             return 1;
+        }
+        let visible = IsWindowVisible(hwnd) != 0;
+        if !visible {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            if (style & WS_CAPTION) == 0 {
+                return 1;
+            }
         }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
@@ -2292,7 +2430,11 @@ fn focus_agent_window(
             } else {
                 String::new()
             };
-            windows.push((pid, hwnd, title));
+            if visible {
+                buckets.visible.push((pid, hwnd, title));
+            } else {
+                buckets.hidden.push((pid, hwnd, title));
+            }
         }
         1
     }
@@ -2300,36 +2442,45 @@ fn focus_agent_window(
     unsafe {
         EnumWindows(
             Some(enum_proc),
-            &mut windows as *mut Vec<(u32, HWND, String)> as LPARAM,
+            &mut buckets as *mut EnumBucket as LPARAM,
         );
     }
 
-    // Gather all candidate windows belonging to this Agent (preserving Z-order).
-    let mut pool: Vec<(u32, HWND, String)> = windows
-        .iter()
-        .filter(|(w_pid, _, _)| {
-            merged.ancestor_pids.contains(w_pid)
-                || table
-                    .get(w_pid)
-                    .is_some_and(|(_, name)| merged.app_exes.iter().any(|exe| exe == name))
-        })
-        .cloned()
-        .collect();
+    let collect_pool = |windows: &[(u32, HWND, String)]| -> Vec<(u32, HWND, String)> {
+        let mut pool: Vec<(u32, HWND, String)> = windows
+            .iter()
+            .filter(|(w_pid, _, _)| {
+                merged.ancestor_pids.contains(w_pid)
+                    || table
+                        .get(w_pid)
+                        .is_some_and(|(_, name)| merged.app_exes.iter().any(|exe| exe == name))
+            })
+            .cloned()
+            .collect();
 
-    // Fallback: known desktop host executable when transient hook parents already exited.
-    if pool.is_empty() {
-        for &exe in known_agent_fallback_exes(agent) {
-            let matched: Vec<(u32, HWND, String)> = if agent == "codex" && exe == "chatgpt.exe" {
-                let exact: Vec<_> = windows
-                    .iter()
-                    .filter(|(w_pid, _, _)| {
-                        table.get(w_pid).is_some_and(|(_, name)| name == exe)
-                            && is_codex_process_path(*w_pid)
-                    })
-                    .cloned()
-                    .collect();
-                if !exact.is_empty() {
-                    exact
+        if pool.is_empty() {
+            for &exe in known_agent_fallback_exes(agent) {
+                let matched: Vec<(u32, HWND, String)> = if agent == "codex" && exe == "chatgpt.exe"
+                {
+                    let exact: Vec<_> = windows
+                        .iter()
+                        .filter(|(w_pid, _, _)| {
+                            table.get(w_pid).is_some_and(|(_, name)| name == exe)
+                                && is_codex_process_path(*w_pid)
+                        })
+                        .cloned()
+                        .collect();
+                    if !exact.is_empty() {
+                        exact
+                    } else {
+                        windows
+                            .iter()
+                            .filter(|(w_pid, _, _)| {
+                                table.get(w_pid).is_some_and(|(_, name)| name == exe)
+                            })
+                            .cloned()
+                            .collect()
+                    }
                 } else {
                     windows
                         .iter()
@@ -2338,19 +2489,26 @@ fn focus_agent_window(
                         })
                         .cloned()
                         .collect()
+                };
+                if !matched.is_empty() {
+                    pool = matched;
+                    break;
                 }
-            } else {
-                windows
-                    .iter()
-                    .filter(|(w_pid, _, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
-                    .cloned()
-                    .collect()
-            };
-            if !matched.is_empty() {
-                pool = matched;
-                break;
             }
         }
+        pool
+    };
+
+    let mut was_hidden = false;
+    let mut pool = collect_pool(&buckets.visible);
+    if pool.is_empty() {
+        // When an Electron/MSIX Agent is minimized to the system tray, official
+        // single-instance activation cleanly restores or recreates its main window.
+        if activate_running_tray_agent(agent, &merged, &table) {
+            return Ok(());
+        }
+        pool = collect_pool(&buckets.hidden);
+        was_hidden = !pool.is_empty();
     }
 
     let pool_meta: Vec<(u32, String)> = pool
@@ -2365,6 +2523,9 @@ fn focus_agent_window(
     let (target_pid, hwnd, _) = pool[best_idx];
 
     unsafe {
+        if was_hidden {
+            ShowWindow(hwnd, SW_SHOW);
+        }
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
@@ -3363,6 +3524,21 @@ mod tests {
         assert_eq!(
             select_best_window_index(&terminals, &[5002, 1000], Some("proj-b"), "codex"),
             Some(1)
+        );
+    }
+
+    #[test]
+    fn extracts_msix_package_family_name_from_codex_executable_path() {
+        let p = Path::new(
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe",
+        );
+        assert_eq!(
+            extract_msix_package_family_name(p).as_deref(),
+            Some("OpenAI.Codex_2p2nqsd0c76g0")
+        );
+        assert_eq!(
+            extract_msix_package_family_name(Path::new(r"C:\Program Files\Other\app.exe")),
+            None
         );
     }
 }

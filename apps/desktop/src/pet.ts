@@ -846,7 +846,7 @@ export async function startPet(): Promise<void> {
             connection,
             ref,
             controlChannel === "dsh" ? presenter?.owner?.leaseId : undefined,
-          )
+          ).catch(() => invoke("hub_focus_agent", { agent: "dsh", sessionTitle: focusTitle }))
         : target.hubSourceId
           ? invoke("hub_focus_source", { sourceId: target.hubSourceId }).catch(() =>
               invoke("hub_focus_agent", { agent: target.id, sessionTitle: focusTitle }),

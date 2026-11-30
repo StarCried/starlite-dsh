@@ -1,6 +1,7 @@
 mod default_model;
 mod environment;
 mod hit_test;
+mod hub;
 mod locale;
 mod model;
 mod model_viewport;
@@ -184,12 +185,24 @@ fn get_initial_connection(app: AppHandle) -> Option<String> {
 }
 
 #[tauri::command]
+fn get_launch_mode(app: AppHandle) -> &'static str {
+    app.state::<startup::InitialConnection>().launch_mode()
+}
+
+#[tauri::command]
+fn is_settings_window_visible(app: AppHandle) -> bool {
+    app.get_webview_window("settings")
+        .is_some_and(|window| window.is_visible().unwrap_or(false))
+}
+
+#[tauri::command]
 fn open_settings(app: AppHandle) {
     tray::show_settings(&app);
 }
 
 #[tauri::command]
 fn exit_app(app: AppHandle) {
+    app.state::<hub::HubState>().shutdown();
     model_viewport::restore_before_exit(&app);
     app.exit(0);
 }
@@ -206,7 +219,7 @@ pub fn run() {
             |app, arguments, _cwd| {
                 app.state::<startup::InitialConnection>()
                     .remember_first_valid(&arguments);
-                if !startup::is_connection_launch(arguments) {
+                if !startup::is_background_launch(arguments) {
                     tray::show_settings(app);
                 }
             },
@@ -224,6 +237,7 @@ pub fn run() {
         .manage(session_stage::SessionStageState::default())
         .manage(settings::SettingsWriteState::default())
         .manage(environment::EnvironmentSamplingState::default())
+        .manage(hub::HubState::default())
         .invoke_handler(tauri::generate_handler![
             get_ui_locale,
             get_settings,
@@ -241,8 +255,15 @@ pub fn run() {
             update_model_adjustments,
             set_connection_state,
             get_initial_connection,
+            get_launch_mode,
+            is_settings_window_visible,
             open_settings,
             exit_app,
+            hub::hub_report_control_desktop,
+            hub::hub_ack_control,
+            hub::hub_release_control,
+            hub::hub_active_sources,
+            hub::hub_focus_source,
             hit_test::set_model_hit_mask,
             model_viewport::set_model_viewport,
             hit_test::set_bubble_interaction_region,
@@ -263,14 +284,12 @@ pub fn run() {
             app.state::<environment::EnvironmentSamplingState>()
                 .configure(&settings::load(app.handle()).preferences);
             if let Some(window) = app.get_webview_window("settings") {
-                let _ = window.set_title(locale::text(
-                    "StarLite for DSH 设置",
-                    "StarLite for DSH Settings",
-                ));
+                let _ = window.set_title(locale::text("StarLite 设置", "StarLite Settings"));
             }
+            let _ = app.state::<hub::HubState>().start(app.handle());
             tray::setup(app)?;
             hit_test::setup(app.handle())?;
-            if !startup::is_connection_launch(std::env::args_os()) {
+            if !startup::is_background_launch(std::env::args_os()) {
                 tray::show_settings(app.handle());
             }
             Ok(())
@@ -286,5 +305,5 @@ pub fn run() {
             _ => {}
         })
         .run(tauri::generate_context!())
-        .expect("StarLite for DSH failed to start");
+        .expect("StarLite failed to start");
 }

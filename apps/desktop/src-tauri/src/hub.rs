@@ -1,0 +1,2132 @@
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use atomic_write_file::AtomicWriteFile;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
+use uuid::Uuid;
+
+const HUB_PROTOCOL_VERSION: u8 = 1;
+const MAX_REQUEST_HEADER_BYTES: usize = 8 * 1024;
+const MAX_HUB_BODY_BYTES: usize = 32 * 1024;
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+const MAX_LISTEN_ATTEMPTS: usize = 16;
+const PERSISTENT_HEARTBEAT_TTL: Duration = Duration::from_secs(45);
+const DEFAULT_TRANSIENT_TTL: Duration = Duration::from_secs(180);
+const MIN_TRANSIENT_TTL_MS: u64 = 1_000;
+const MAX_TRANSIENT_TTL_MS: u64 = 600_000;
+const WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
+const CONTROL_LEASE_MS: u64 = 300_000;
+const ACK_START_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_COMMAND_TIMEOUT: Duration = Duration::from_secs(35);
+
+const BROWSER_BLOCKED_PORTS: &[u16] = &[
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101,
+    102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427,
+    465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990,
+    993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
+    6668, 6669, 6697, 10080,
+];
+
+const PET_STATES: &[&str] = &[
+    "idle",
+    "thinking",
+    "working",
+    "completed",
+    "error",
+    "blocked",
+    "approval",
+];
+
+const PET_ACTIVITIES: &[&str] = &[
+    "thinking",
+    "responding",
+    "command",
+    "editing",
+    "reading",
+    "searching",
+    "compacting",
+    "tool",
+    "waiting",
+    "completed",
+    "error",
+    "blocked",
+    "idle",
+];
+
+const BUBBLE_KINDS: &[&str] = &["reasoning", "response", "tool", "notice"];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubRuntimeDescriptor {
+    pub protocol_version: u8,
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+    pub started_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubSourceSummary {
+    pub source_id: String,
+    pub agent: String,
+    pub name: String,
+    pub persistent: bool,
+    pub session_title: Option<String>,
+    pub can_focus: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubStateEventPayload {
+    pub source_id: String,
+    pub agent: String,
+    pub name: String,
+    pub persistent: bool,
+    pub can_focus: bool,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bubble: Option<HubBubble>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
+    pub emitted_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubBubble {
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubSourceRemovedPayload {
+    pub source_id: String,
+    pub reason: &'static str,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlAckPayload {
+    pub control_version: u8,
+    pub lease_id: String,
+    pub command_id: String,
+    pub status: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlReleasePayload {
+    pub lease_id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlDesktopReportPayload {
+    pub control_version: u8,
+    pub enabled: bool,
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ControlModelReport>,
+    pub preferences: ControlPreferencesReport,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlModelReport {
+    pub revision: String,
+    pub title: String,
+    pub animations: Vec<ControlAnimationReport>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlAnimationReport {
+    pub name: String,
+    pub duration_ms: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlPreferencesReport {
+    pub bubbles_visible: bool,
+    pub pointer_enabled: bool,
+    pub scale: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ControlResult {
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+#[derive(Clone)]
+struct HubSourceRecord {
+    source_id: String,
+    agent: String,
+    name: String,
+    persistent: bool,
+    pid: Option<u32>,
+    window_pid: Option<u32>,
+    session_title: Option<String>,
+    last_seen: Instant,
+    ttl: Duration,
+}
+
+struct ControlLease {
+    source_id: String,
+    lease_id: String,
+    title: String,
+    last_activity: Instant,
+}
+
+struct PendingCommand {
+    kind: String,
+    lease_id: String,
+    tx: mpsc::Sender<AckEvent>,
+}
+
+enum AckEvent {
+    Started,
+    Done(ControlResult),
+}
+
+#[derive(Default)]
+struct HubInner {
+    sources: HashMap<String, HubSourceRecord>,
+    desktop: Option<ControlDesktopReportPayload>,
+    external_control_busy: bool,
+    owner: Option<ControlLease>,
+    sequence: u64,
+    pending: HashMap<String, PendingCommand>,
+}
+
+trait HubEmitter: Send + Sync + 'static {
+    fn emit_json(&self, event: &str, payload: Value);
+}
+
+struct TauriEmitter(AppHandle);
+
+impl HubEmitter for TauriEmitter {
+    fn emit_json(&self, event: &str, payload: Value) {
+        let _ = self.0.emit(event, payload);
+    }
+}
+
+pub struct HubServer {
+    pub port: u16,
+    pub token: String,
+    descriptor_path: Option<PathBuf>,
+    shutdown: Arc<AtomicBool>,
+    inner: Arc<Mutex<HubInner>>,
+    emitter: Arc<dyn HubEmitter>,
+}
+
+#[derive(Default)]
+pub struct HubState(Mutex<Option<Arc<HubServer>>>);
+
+impl HubState {
+    pub fn start(&self, app: &AppHandle) -> Result<(), String> {
+        let descriptor_path = resolve_hub_descriptor_path(app)?;
+        let emitter: Arc<dyn HubEmitter> = Arc::new(TauriEmitter(app.clone()));
+        let server = HubServer::start(Some(descriptor_path), emitter)?;
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(server);
+        }
+        Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut slot) = self.0.lock() {
+            if let Some(server) = slot.take() {
+                server.stop();
+            }
+        }
+    }
+
+    fn current(&self) -> Option<Arc<HubServer>> {
+        self.0.lock().ok().and_then(|slot| slot.clone())
+    }
+}
+
+impl HubServer {
+    fn start(
+        descriptor_path: Option<PathBuf>,
+        emitter: Arc<dyn HubEmitter>,
+    ) -> Result<Arc<Self>, String> {
+        let listener = bind_safe_loopback()?;
+        let port = listener
+            .local_addr()
+            .map_err(|_| "hub loopback address unavailable")?
+            .port();
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "hub socket setup failed")?;
+        let token = generate_token();
+        let started_at = now_ms();
+        let descriptor = HubRuntimeDescriptor {
+            protocol_version: HUB_PROTOCOL_VERSION,
+            port,
+            token: token.clone(),
+            pid: std::process::id(),
+            started_at,
+        };
+        if let Some(path) = &descriptor_path {
+            write_descriptor(path, &descriptor)?;
+        }
+
+        let server = Arc::new(Self {
+            port,
+            token,
+            descriptor_path,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            inner: Arc::new(Mutex::new(HubInner::default())),
+            emitter,
+        });
+
+        let accept_server = Arc::clone(&server);
+        let active_connections = Arc::new(AtomicUsize::new(0));
+        thread::Builder::new()
+            .name("starlite-hub-accept".into())
+            .spawn(move || accept_loop(listener, accept_server, active_connections))
+            .map_err(|_| "failed to spawn hub listener")?;
+
+        let watchdog_server = Arc::clone(&server);
+        thread::Builder::new()
+            .name("starlite-hub-watchdog".into())
+            .spawn(move || watchdog_loop(watchdog_server))
+            .map_err(|_| "failed to spawn hub watchdog")?;
+
+        Ok(server)
+    }
+
+    pub fn stop(&self) {
+        if self.shutdown.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let frames = self.release_lease_locked("unavailable");
+        for frame in frames {
+            self.emitter.emit_json("hub-control-frame", frame);
+        }
+        if let Some(path) = &self.descriptor_path {
+            let _ = std::fs::remove_file(path);
+        }
+        // Wake non-blocking accept loop promptly if needed.
+        let _ = TcpStream::connect_timeout(
+            &SocketAddr::from(([127, 0, 0, 1], self.port)),
+            Duration::from_millis(50),
+        );
+    }
+
+    pub fn report_desktop(&self, report: ControlDesktopReportPayload, external_busy: bool) {
+        let frames = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            let prev_revision = inner
+                .desktop
+                .as_ref()
+                .and_then(|d| d.model.as_ref())
+                .map(|m| m.revision.clone());
+            let next_revision = report.model.as_ref().map(|m| m.revision.clone());
+            let enabled = report.enabled;
+            let available = report.available;
+            inner.desktop = Some(report);
+            inner.external_control_busy = external_busy;
+            if inner.owner.is_some() {
+                if !enabled {
+                    release_owner_inner(&mut inner, "disabled")
+                } else if !available {
+                    release_owner_inner(&mut inner, "unavailable")
+                } else if prev_revision != next_revision {
+                    release_owner_inner(&mut inner, "model-changed")
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
+        };
+        for frame in frames {
+            self.emitter.emit_json("hub-control-frame", frame);
+        }
+    }
+
+    pub fn acknowledge_control(&self, ack: ControlAckPayload) {
+        if ack.control_version != 1 {
+            return;
+        }
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let Some(owner) = &inner.owner else {
+            return;
+        };
+        if owner.lease_id != ack.lease_id {
+            return;
+        }
+        if ack.status == "started" {
+            if let Some(pending) = inner.pending.get(&ack.command_id) {
+                if pending.lease_id == ack.lease_id {
+                    let _ = pending.tx.send(AckEvent::Started);
+                }
+            }
+            return;
+        }
+        if let Some(pending) = inner.pending.remove(&ack.command_id) {
+            if pending.lease_id == ack.lease_id {
+                let _ = pending.tx.send(AckEvent::Done(ControlResult {
+                    status: ack.status,
+                    reason: ack.reason,
+                }));
+            }
+        }
+    }
+
+    pub fn release_control_from_desktop(&self, release: ControlReleasePayload) {
+        let frames = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            if inner
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.lease_id == release.lease_id)
+            {
+                release_owner_inner(&mut inner, &release.reason)
+            } else {
+                Vec::new()
+            }
+        };
+        for frame in frames {
+            self.emitter.emit_json("hub-control-frame", frame);
+        }
+    }
+
+    pub fn active_sources(&self) -> Vec<HubSourceSummary> {
+        let Ok(inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        inner
+            .sources
+            .values()
+            .map(|source| HubSourceSummary {
+                source_id: source.source_id.clone(),
+                agent: source.agent.clone(),
+                name: source.name.clone(),
+                persistent: source.persistent,
+                session_title: source.session_title.clone(),
+                can_focus: source.window_pid.or(source.pid).is_some(),
+            })
+            .collect()
+    }
+
+    pub fn focus_source(&self, source_id: &str) -> Result<(), String> {
+        let target_pids: Vec<u32> = {
+            let Ok(inner) = self.inner.lock() else {
+                return Err("hub unavailable".into());
+            };
+            let Some(source) = inner.sources.get(source_id) else {
+                return Err("source not found".into());
+            };
+            let mut pids = Vec::new();
+            if let Some(pid) = source.window_pid {
+                pids.push(pid);
+            }
+            if let Some(pid) = source.pid {
+                if !pids.contains(&pid) {
+                    pids.push(pid);
+                }
+            }
+            pids
+        };
+        for pid in target_pids {
+            if focus_process_window(pid).is_ok() {
+                return Ok(());
+            }
+        }
+        Err("no visible window found for source".into())
+    }
+
+    fn release_lease_locked(&self, reason: &str) -> Vec<Value> {
+        let Ok(mut inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        release_owner_inner(&mut inner, reason)
+    }
+
+    fn handle_request(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Option<Value>) {
+        match (method, path) {
+            ("GET", "/v1/health") => (204, None),
+            ("POST", "/v1/source/register") => match self.handle_register(body) {
+                Ok(()) => (204, None),
+                Err(_) => (400, None),
+            },
+            ("POST", "/v1/source/heartbeat") => match self.handle_heartbeat(body) {
+                Ok(()) => (204, None),
+                Err(_) => (409, None),
+            },
+            ("POST", "/v1/source/unregister") => match self.handle_unregister(body) {
+                Ok(()) => (204, None),
+                Err(_) => (400, None),
+            },
+            ("POST", "/v1/event") => match self.handle_event(body) {
+                Ok(()) => (204, None),
+                Err(_) => (400, None),
+            },
+            ("POST", "/v1/control/inspect") => match self.handle_control_inspect(body) {
+                Ok(value) => (200, Some(value)),
+                Err(_) => (400, None),
+            },
+            ("POST", "/v1/control/command") => match self.handle_control_command(body) {
+                Ok(value) => (200, Some(value)),
+                Err(_) => (400, None),
+            },
+            _ => (404, None),
+        }
+    }
+
+    fn handle_register(&self, body: Option<Value>) -> Result<(), String> {
+        let row = as_object(body.as_ref())?;
+        check_version(row)?;
+        let source_id = parse_uuid_field(row, "sourceId")?;
+        let agent = parse_slug_field(row, "agent")?;
+        let name = parse_text_field(row, "name", 60)?;
+        let persistent = row
+            .get("persistent")
+            .and_then(Value::as_bool)
+            .ok_or("missing persistent")?;
+        let pid = parse_optional_pid(row, "pid")?;
+        let window_pid = parse_optional_pid(row, "windowPid")?;
+        let session_title = parse_optional_text_field(row, "sessionTitle", 120)?;
+        let can_focus = window_pid.or(pid).is_some();
+
+        {
+            let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
+            inner.sources.insert(
+                source_id.clone(),
+                HubSourceRecord {
+                    source_id: source_id.clone(),
+                    agent: agent.clone(),
+                    name: name.clone(),
+                    persistent,
+                    pid,
+                    window_pid,
+                    session_title: session_title.clone(),
+                    last_seen: Instant::now(),
+                    ttl: if persistent {
+                        PERSISTENT_HEARTBEAT_TTL
+                    } else {
+                        DEFAULT_TRANSIENT_TTL
+                    },
+                },
+            );
+        }
+
+        let payload = HubStateEventPayload {
+            source_id,
+            agent,
+            name,
+            persistent,
+            can_focus,
+            state: "idle".into(),
+            activity: Some("idle".into()),
+            bubble: None,
+            tool_name: None,
+            session_title,
+            emitted_at: now_ms(),
+        };
+        self.emitter.emit_json(
+            "hub-state-event",
+            serde_json::to_value(payload).unwrap_or(Value::Null),
+        );
+        Ok(())
+    }
+
+    fn handle_heartbeat(&self, body: Option<Value>) -> Result<(), String> {
+        let row = as_object(body.as_ref())?;
+        check_version(row)?;
+        let source_id = parse_uuid_field(row, "sourceId")?;
+        let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
+        let source = inner.sources.get_mut(&source_id).ok_or("unknown source")?;
+        source.last_seen = Instant::now();
+        Ok(())
+    }
+
+    fn handle_unregister(&self, body: Option<Value>) -> Result<(), String> {
+        let row = as_object(body.as_ref())?;
+        check_version(row)?;
+        let source_id = parse_uuid_field(row, "sourceId")?;
+        let (removed, frames) = {
+            let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
+            let removed = inner.sources.remove(&source_id).is_some();
+            let frames = if inner
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.source_id == source_id)
+            {
+                release_owner_inner(&mut inner, "session-ended")
+            } else {
+                Vec::new()
+            };
+            (removed, frames)
+        };
+        for frame in frames {
+            self.emitter.emit_json("hub-control-frame", frame);
+        }
+        if removed {
+            self.emitter.emit_json(
+                "hub-source-removed",
+                serde_json::to_value(HubSourceRemovedPayload {
+                    source_id,
+                    reason: "stopped",
+                })
+                .unwrap_or(Value::Null),
+            );
+        }
+        Ok(())
+    }
+
+    fn handle_event(&self, body: Option<Value>) -> Result<(), String> {
+        let row = as_object(body.as_ref())?;
+        check_version(row)?;
+        let source_id = parse_uuid_field(row, "sourceId")?;
+        let agent = parse_slug_field(row, "agent")?;
+        let name = parse_text_field(row, "name", 60)?;
+        let state = row
+            .get("state")
+            .and_then(Value::as_str)
+            .filter(|s| PET_STATES.contains(s))
+            .ok_or("invalid state")?
+            .to_owned();
+        let activity = match row.get("activity") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if PET_ACTIVITIES.contains(&s.as_str()) => Some(s.clone()),
+            _ => return Err("invalid activity".into()),
+        };
+        let bubble = match row.get("bubble") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(map)) => {
+                let kind = map
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .filter(|k| BUBBLE_KINDS.contains(k))
+                    .ok_or("invalid bubble kind")?
+                    .to_owned();
+                let text = map
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .and_then(|s| sanitize_single_line(s, 120))
+                    .ok_or("invalid bubble text")?;
+                Some(HubBubble { kind, text })
+            }
+            _ => return Err("invalid bubble".into()),
+        };
+        let tool_name = match row.get("toolName") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(sanitize_single_line(s, 60).ok_or("invalid tool")?),
+            _ => return Err("invalid toolName".into()),
+        };
+        let session_title = match row.get("sessionTitle") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                Some(sanitize_single_line(s, 120).ok_or("invalid sessionTitle")?)
+            }
+            _ => return Err("invalid sessionTitle".into()),
+        };
+        let persistent_opt = row.get("persistent").and_then(Value::as_bool);
+        let pid = parse_optional_pid(row, "pid")?;
+        let window_pid = parse_optional_pid(row, "windowPid")?;
+        let ttl = match row.get("ttlMs") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let ms = v.as_u64().ok_or("invalid ttlMs")?;
+                if !(MIN_TRANSIENT_TTL_MS..=MAX_TRANSIENT_TTL_MS).contains(&ms) {
+                    return Err("ttlMs out of range".into());
+                }
+                Some(Duration::from_millis(ms))
+            }
+        };
+
+        let (persistent, can_focus, activity_frame) = {
+            let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
+            let existing = inner.sources.get(&source_id);
+            let persistent = persistent_opt.unwrap_or_else(|| existing.is_some_and(|s| s.persistent));
+            let merged_pid = pid.or_else(|| existing.and_then(|s| s.pid));
+            let merged_window_pid = window_pid.or_else(|| existing.and_then(|s| s.window_pid));
+            let merged_title = session_title
+                .clone()
+                .or_else(|| existing.and_then(|s| s.session_title.clone()));
+            let merged_ttl = if persistent {
+                PERSISTENT_HEARTBEAT_TTL
+            } else {
+                ttl.or_else(|| existing.map(|s| s.ttl))
+                    .unwrap_or(DEFAULT_TRANSIENT_TTL)
+            };
+            inner.sources.insert(
+                source_id.clone(),
+                HubSourceRecord {
+                    source_id: source_id.clone(),
+                    agent: agent.clone(),
+                    name: name.clone(),
+                    persistent,
+                    pid: merged_pid,
+                    window_pid: merged_window_pid,
+                    session_title: merged_title,
+                    last_seen: Instant::now(),
+                    ttl: merged_ttl,
+                },
+            );
+            // Renew active lease if the owning source reported fresh work activity.
+            let activity_frame = if matches!(state.as_str(), "thinking" | "working")
+                && inner
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.source_id == source_id)
+            {
+                if let Some(owner) = inner.owner.as_mut() {
+                    owner.last_activity = Instant::now();
+                }
+                Some(build_control_frame(&mut inner, "activity", json!({})))
+            } else {
+                None
+            };
+            (persistent, merged_window_pid.or(merged_pid).is_some(), activity_frame)
+        };
+
+        if let Some(frame) = activity_frame {
+            self.emitter.emit_json("hub-control-frame", frame);
+        }
+
+        let payload = HubStateEventPayload {
+            source_id,
+            agent,
+            name,
+            persistent,
+            can_focus,
+            state,
+            activity,
+            bubble,
+            tool_name,
+            session_title,
+            emitted_at: now_ms(),
+        };
+        self.emitter.emit_json(
+            "hub-state-event",
+            serde_json::to_value(payload).unwrap_or(Value::Null),
+        );
+        Ok(())
+    }
+
+    fn handle_control_inspect(&self, body: Option<Value>) -> Result<Value, String> {
+        let row = as_object(body.as_ref())?;
+        check_version(row)?;
+        let source_id = parse_uuid_field(row, "sourceId")?;
+        let inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
+        let enabled = inner.desktop.as_ref().is_some_and(|d| d.enabled);
+        let ready = enabled
+            && inner
+                .desktop
+                .as_ref()
+                .is_some_and(|d| d.available && d.model.is_some());
+        let controlled_by_self = inner
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.source_id == source_id);
+        let busy = inner.external_control_busy
+            || inner
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.source_id != source_id);
+        let mut response = json!({
+            "enabled": enabled,
+            "available": ready,
+            "controlledBySelf": controlled_by_self,
+            "busy": busy,
+            "leaseMs": CONTROL_LEASE_MS,
+        });
+        if let Some(desktop) = &inner.desktop {
+            if let Some(model) = &desktop.model {
+                response["model"] = json!({
+                    "title": model.title,
+                    "animations": model.animations,
+                });
+            }
+            response["preferences"] = json!({
+                "bubblesVisible": desktop.preferences.bubbles_visible,
+                "pointerEnabled": desktop.preferences.pointer_enabled,
+                "scale": desktop.preferences.scale,
+            });
+        }
+        Ok(response)
+    }
+
+    fn handle_control_command(&self, body: Option<Value>) -> Result<Value, String> {
+        let row = as_object(body.as_ref())?;
+        check_version(row)?;
+        let source_id = parse_uuid_field(row, "sourceId")?;
+        let session_title = parse_optional_text_field(row, "sessionTitle", 120)?;
+        let action = row
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or("missing action")?;
+
+        match action {
+            "release" => {
+                let (result, frames) = {
+                    let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
+                    match &inner.owner {
+                        None => (control_result("completed", None), Vec::new()),
+                        Some(owner) if owner.source_id != source_id => {
+                            (control_result("rejected", Some("not-owner")), Vec::new())
+                        }
+                        Some(_) => (
+                            control_result("completed", None),
+                            release_owner_inner(&mut inner, "user"),
+                        ),
+                    }
+                };
+                for frame in frames {
+                    self.emitter.emit_json("hub-control-frame", frame);
+                }
+                Ok(serde_json::to_value(result).unwrap_or(Value::Null))
+            }
+            "acquire" | "renew" => {
+                let is_renew = action == "renew";
+                let prepared = {
+                    let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
+                    let enabled = inner.desktop.as_ref().is_some_and(|d| d.enabled);
+                    let ready = enabled
+                        && inner
+                            .desktop
+                            .as_ref()
+                            .is_some_and(|d| d.available && d.model.is_some());
+                    if !ready {
+                        return Ok(json!(control_result(
+                            "rejected",
+                            Some(if enabled { "unavailable" } else { "disabled" })
+                        )));
+                    }
+                    if inner.external_control_busy {
+                        return Ok(json!(control_result("rejected", Some("busy"))));
+                    }
+                    if is_renew {
+                        match &inner.owner {
+                            None => return Ok(json!(control_result("rejected", Some("not-owner")))),
+                            Some(owner) if owner.source_id != source_id => {
+                                return Ok(json!(control_result("rejected", Some("busy"))));
+                            }
+                            _ => {}
+                        }
+                    } else if inner
+                        .owner
+                        .as_ref()
+                        .is_some_and(|owner| owner.source_id != source_id)
+                    {
+                        return Ok(json!(control_result("rejected", Some("busy"))));
+                    }
+                    if inner.pending.values().any(|p| p.kind == "acquire") {
+                        return Ok(json!(control_result("rejected", Some("busy"))));
+                    }
+                    let fallback_title = inner
+                        .sources
+                        .get(&source_id)
+                        .map(|s| s.name.clone())
+                        .unwrap_or_else(|| "Agent session".into());
+                    let title = session_title.unwrap_or(fallback_title);
+                    if let Some(owner) = inner.owner.as_mut() {
+                        owner.title = title.clone();
+                        owner.last_activity = Instant::now();
+                    } else {
+                        inner.owner = Some(ControlLease {
+                            source_id: source_id.clone(),
+                            lease_id: Uuid::new_v4().to_string(),
+                            title: title.clone(),
+                            last_activity: Instant::now(),
+                        });
+                    }
+                    let lease_id = inner.owner.as_ref().unwrap().lease_id.clone();
+                    let frame = build_control_frame(
+                        &mut inner,
+                        "acquire",
+                        json!({ "sessionTitle": title }),
+                    );
+                    let command_id = frame["commandId"].as_str().unwrap().to_owned();
+                    let (tx, rx) = mpsc::channel();
+                    inner.pending.insert(
+                        command_id.clone(),
+                        PendingCommand {
+                            kind: "acquire".into(),
+                            lease_id: lease_id.clone(),
+                            tx,
+                        },
+                    );
+                    (lease_id, command_id, frame, rx)
+                };
+                let (lease_id, command_id, frame, rx) = prepared;
+                self.emitter.emit_json("hub-control-frame", frame);
+                let outcome = self.await_command(&lease_id, &command_id, "acquire", rx, ACK_START_TIMEOUT);
+                if outcome.status == "rejected" {
+                    let frames = {
+                        let Ok(mut inner) = self.inner.lock() else {
+                            return Ok(json!(outcome));
+                        };
+                        if inner
+                            .owner
+                            .as_ref()
+                            .is_some_and(|owner| owner.lease_id == lease_id)
+                        {
+                            release_owner_inner(&mut inner, "unavailable")
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    for release_frame in frames {
+                        self.emitter.emit_json("hub-control-frame", release_frame);
+                    }
+                }
+                Ok(json!(outcome))
+            }
+            "perform" => {
+                let perform = row
+                    .get("perform")
+                    .and_then(Value::as_object)
+                    .ok_or("missing perform")?;
+                let ValidatedPerform {
+                    stop,
+                    animation,
+                    text,
+                    duration_ms,
+                } = validate_perform(perform)?;
+                let (cancel_frames, lease_id, command_id, frame, rx, total_timeout) = {
+                    let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
+                    if let Some(denied) = authorize_owner(&inner, &source_id) {
+                        return Ok(json!(denied));
+                    }
+                    let anim_duration_ms = if let Some(anim_name) = &animation {
+                        let Some(anim) = inner
+                            .desktop
+                            .as_ref()
+                            .and_then(|d| d.model.as_ref())
+                            .and_then(|m| m.animations.iter().find(|a| &a.name == anim_name))
+                        else {
+                            return Ok(json!(control_result("rejected", Some("unknown-animation"))));
+                        };
+                        if anim.duration_ms > 30_000.0 {
+                            return Ok(json!(control_result("rejected", Some("animation-too-long"))));
+                        }
+                        anim.duration_ms as u64
+                    } else {
+                        0
+                    };
+                    if text.is_some()
+                        && !inner
+                            .desktop
+                            .as_ref()
+                            .is_some_and(|d| d.preferences.bubbles_visible)
+                    {
+                        return Ok(json!(control_result("rejected", Some("user-preference"))));
+                    }
+                    let cancel_frames = interrupt_pending_kind(&mut inner, "perform");
+                    if let Some(owner) = inner.owner.as_mut() {
+                        owner.last_activity = Instant::now();
+                    }
+                    let mut extra = serde_json::Map::new();
+                    if stop {
+                        extra.insert("stop".into(), Value::Bool(true));
+                    } else {
+                        if let Some(a) = &animation {
+                            extra.insert("animation".into(), Value::String(a.clone()));
+                        }
+                        if let Some(t) = &text {
+                            extra.insert("text".into(), Value::String(t.clone()));
+                        }
+                        if let Some(d) = duration_ms {
+                            extra.insert("durationMs".into(), json!(d));
+                        }
+                    }
+                    let frame = build_control_frame(&mut inner, "perform", Value::Object(extra));
+                    let command_id = frame["commandId"].as_str().unwrap().to_owned();
+                    let lease_id = inner.owner.as_ref().unwrap().lease_id.clone();
+                    let (tx, rx) = mpsc::channel();
+                    inner.pending.insert(
+                        command_id.clone(),
+                        PendingCommand {
+                            kind: "perform".into(),
+                            lease_id: lease_id.clone(),
+                            tx,
+                        },
+                    );
+                    let text_ms = duration_ms.unwrap_or(if text.is_some() { 6_000 } else { 0 });
+                    let total_ms = anim_duration_ms.max(text_ms).saturating_add(5_000);
+                    let total_timeout =
+                        Duration::from_millis(total_ms).clamp(ACK_START_TIMEOUT, MAX_COMMAND_TIMEOUT);
+                    (cancel_frames, lease_id, command_id, frame, rx, total_timeout)
+                };
+                for cancel_frame in cancel_frames {
+                    self.emitter.emit_json("hub-control-frame", cancel_frame);
+                }
+                self.emitter.emit_json("hub-control-frame", frame);
+                let outcome = self.await_command(&lease_id, &command_id, "perform", rx, total_timeout);
+                Ok(json!(outcome))
+            }
+            "stage" => {
+                let stage = row
+                    .get("stage")
+                    .and_then(Value::as_object)
+                    .ok_or("missing stage")?;
+                let stage_payload = validate_stage(stage)?;
+                let (lease_id, command_id, frame, rx) = {
+                    let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
+                    if let Some(denied) = authorize_owner(&inner, &source_id) {
+                        return Ok(json!(denied));
+                    }
+                    if inner.pending.values().any(|p| p.kind == "stage") {
+                        return Ok(json!(control_result("rejected", Some("busy"))));
+                    }
+                    if let Some(owner) = inner.owner.as_mut() {
+                        owner.last_activity = Instant::now();
+                    }
+                    let frame = build_control_frame(&mut inner, "stage", stage_payload);
+                    let command_id = frame["commandId"].as_str().unwrap().to_owned();
+                    let lease_id = inner.owner.as_ref().unwrap().lease_id.clone();
+                    let (tx, rx) = mpsc::channel();
+                    inner.pending.insert(
+                        command_id.clone(),
+                        PendingCommand {
+                            kind: "stage".into(),
+                            lease_id: lease_id.clone(),
+                            tx,
+                        },
+                    );
+                    (lease_id, command_id, frame, rx)
+                };
+                self.emitter.emit_json("hub-control-frame", frame);
+                let outcome = self.await_command(&lease_id, &command_id, "stage", rx, ACK_START_TIMEOUT);
+                Ok(json!(outcome))
+            }
+            _ => Err("invalid control action".into()),
+        }
+    }
+
+    fn await_command(
+        &self,
+        lease_id: &str,
+        command_id: &str,
+        kind: &str,
+        rx: mpsc::Receiver<AckEvent>,
+        total_timeout: Duration,
+    ) -> ControlResult {
+        let start = Instant::now();
+        let mut started = false;
+        loop {
+            let elapsed = start.elapsed();
+            let remaining = if started {
+                total_timeout.saturating_sub(elapsed)
+            } else {
+                ACK_START_TIMEOUT.min(total_timeout).saturating_sub(elapsed)
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(AckEvent::Started) => {
+                    started = true;
+                }
+                Ok(AckEvent::Done(result)) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return control_result("interrupted", Some("disconnected"));
+                }
+            }
+        }
+        // Timed out: cancel target command on WebView and release lease if acquire/stage failed.
+        let frames = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return control_result("rejected", Some("timeout"));
+            };
+            inner.pending.remove(command_id);
+            let mut frames = Vec::new();
+            if inner
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.lease_id == lease_id)
+            {
+                frames.push(build_control_frame(
+                    &mut inner,
+                    "cancel",
+                    json!({ "targetId": command_id }),
+                ));
+                if kind == "acquire" || kind == "stage" {
+                    frames.extend(release_owner_inner(&mut inner, "unavailable"));
+                }
+            }
+            frames
+        };
+        for frame in frames {
+            self.emitter.emit_json("hub-control-frame", frame);
+        }
+        control_result("rejected", Some("timeout"))
+    }
+
+    fn sweep_expired(&self) {
+        let (removed, frames) = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            let now = Instant::now();
+            let mut expired_ids = Vec::new();
+            for (id, source) in &inner.sources {
+                let timed_out = now.saturating_duration_since(source.last_seen) > source.ttl;
+                let dead_pid = source.pid.is_some_and(|pid| !is_pid_alive(pid));
+                if timed_out || dead_pid {
+                    expired_ids.push((id.clone(), if dead_pid { "stopped" } else { "expired" }));
+                }
+            }
+            let mut frames = Vec::new();
+            for (id, reason) in &expired_ids {
+                inner.sources.remove(id);
+                if inner
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| &owner.source_id == id)
+                {
+                    frames.extend(release_owner_inner(
+                        &mut inner,
+                        if *reason == "stopped" {
+                            "disconnected"
+                        } else {
+                            "expired"
+                        },
+                    ));
+                }
+            }
+            if inner
+                .owner
+                .as_ref()
+                .is_some_and(|owner| now.saturating_duration_since(owner.last_activity).as_millis() >= CONTROL_LEASE_MS as u128)
+            {
+                frames.extend(release_owner_inner(&mut inner, "expired"));
+            }
+            (expired_ids, frames)
+        };
+        for frame in frames {
+            self.emitter.emit_json("hub-control-frame", frame);
+        }
+        for (source_id, reason) in removed {
+            self.emitter.emit_json(
+                "hub-source-removed",
+                serde_json::to_value(HubSourceRemovedPayload { source_id, reason })
+                    .unwrap_or(Value::Null),
+            );
+        }
+    }
+}
+
+impl Drop for HubServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn accept_loop(listener: TcpListener, server: Arc<HubServer>, active: Arc<AtomicUsize>) {
+    while !server.shutdown.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if server.shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONCURRENT_CONNECTIONS {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    let _ = write_http_response(&stream, 429, None);
+                    continue;
+                }
+                let server = Arc::clone(&server);
+                let active = Arc::clone(&active);
+                let _ = thread::Builder::new()
+                    .name("starlite-hub-req".into())
+                    .spawn(move || {
+                        handle_connection(stream, &server);
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+fn watchdog_loop(server: Arc<HubServer>) {
+    while !server.shutdown.load(Ordering::Relaxed) {
+        thread::sleep(WATCHDOG_INTERVAL);
+        if server.shutdown.load(Ordering::Relaxed) {
+            break;
+        }
+        server.sweep_expired();
+    }
+}
+
+fn handle_connection(stream: TcpStream, server: &HubServer) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut reader = BufReader::new(&stream);
+
+    let mut request_line = String::new();
+    let Ok(n) = reader.read_line(&mut request_line) else {
+        return;
+    };
+    if n == 0 || request_line.len() > 2048 {
+        let _ = write_http_response(&stream, 400, None);
+        return;
+    }
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        let _ = write_http_response(&stream, 400, None);
+        return;
+    }
+    let method = parts[0];
+    let path = parts[1].split('?').next().unwrap_or("/");
+
+    let mut auth_header: Option<String> = None;
+    let mut content_type: Option<String> = None;
+    let mut content_length: usize = 0;
+    let mut header_bytes = request_line.len();
+    loop {
+        let mut line = String::new();
+        let Ok(read) = reader.read_line(&mut line) else {
+            return;
+        };
+        if read == 0 {
+            return;
+        }
+        header_bytes += read;
+        if header_bytes > MAX_REQUEST_HEADER_BYTES {
+            let _ = write_http_response(&stream, 431, None);
+            return;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((key, value)) = trimmed.split_once(':') {
+            let key = key.trim().to_ascii_lowercase();
+            let value = value.trim();
+            if key == "authorization" {
+                auth_header = Some(value.to_owned());
+            } else if key == "content-type" {
+                content_type = Some(value.to_owned());
+            } else if key == "content-length" {
+                match value.parse::<usize>() {
+                    Ok(len) if len <= MAX_HUB_BODY_BYTES => content_length = len,
+                    _ => {
+                        let _ = write_http_response(&stream, 413, None);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    if !matches!(method, "GET" | "POST")
+        || !authorized(auth_header.as_deref(), &server.token)
+    {
+        let _ = write_http_response(&stream, 401, None);
+        return;
+    }
+
+    let body = if method == "POST" {
+        let ct = content_type
+            .as_deref()
+            .and_then(|s| s.split(';').next())
+            .map(|s| s.trim().to_ascii_lowercase());
+        if ct.as_deref() != Some("application/json") || content_length == 0 {
+            let _ = write_http_response(&stream, 400, None);
+            return;
+        }
+        let mut buf = vec![0u8; content_length];
+        if reader.read_exact(&mut buf).is_err() {
+            let _ = write_http_response(&stream, 400, None);
+            return;
+        }
+        match serde_json::from_slice::<Value>(&buf) {
+            Ok(v) => Some(v),
+            Err(_) => {
+                let _ = write_http_response(&stream, 400, None);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
+    let (status, payload) = server.handle_request(method, path, body);
+    let _ = write_http_response(&stream, status, payload.as_ref());
+}
+
+fn write_http_response(
+    mut stream: &TcpStream,
+    status: u16,
+    payload: Option<&Value>,
+) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        _ => "Error",
+    };
+    if let Some(value) = payload {
+        let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+        write!(
+            stream,
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+            body.len()
+        )?;
+        stream.write_all(&body)?;
+    } else {
+        write!(
+            stream,
+            "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        )?;
+    }
+    stream.flush()
+}
+
+fn bind_safe_loopback() -> Result<TcpListener, String> {
+    for _ in 0..MAX_LISTEN_ATTEMPTS {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| "failed to bind loopback")?;
+        let port = listener
+            .local_addr()
+            .map_err(|_| "failed to inspect loopback port")?
+            .port();
+        if !BROWSER_BLOCKED_PORTS.contains(&port) {
+            return Ok(listener);
+        }
+    }
+    Err("could not allocate a browser-safe loopback port".into())
+}
+
+fn generate_token() -> String {
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    base64url_encode(&bytes)
+}
+
+fn base64url_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn authorized(header: Option<&str>, expected_token: &str) -> bool {
+    let Some(raw) = header else {
+        return false;
+    };
+    let Some(supplied) = raw.strip_prefix("Bearer ") else {
+        return false;
+    };
+    constant_time_eq(supplied.as_bytes(), expected_token.as_bytes())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn resolve_hub_descriptor_path(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(override_path) = std::env::var("STARLITE_HUB_FILE") {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if path.is_absolute() {
+                return Ok(path);
+            }
+        }
+    }
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "local app data directory unavailable")?;
+    Ok(dir.join("hub.json"))
+}
+
+fn write_descriptor(path: &Path, descriptor: &HubRuntimeDescriptor) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| "failed to create hub directory")?;
+    }
+    let bytes = serde_json::to_vec(descriptor).map_err(|_| "failed to encode hub descriptor")?;
+    let mut file =
+        AtomicWriteFile::options().open(path).map_err(|_| "failed to open hub descriptor")?;
+    file.write_all(&bytes)
+        .map_err(|_| "failed to write hub descriptor")?;
+    file.commit()
+        .map_err(|_| "failed to commit hub descriptor")?;
+    Ok(())
+}
+
+fn authorize_owner(inner: &HubInner, source_id: &str) -> Option<ControlResult> {
+    let enabled = inner.desktop.as_ref().is_some_and(|d| d.enabled);
+    let ready = enabled
+        && inner
+            .desktop
+            .as_ref()
+            .is_some_and(|d| d.available && d.model.is_some());
+    if !ready {
+        return Some(control_result(
+            "rejected",
+            Some(if enabled { "unavailable" } else { "disabled" }),
+        ));
+    }
+    if inner.external_control_busy {
+        return Some(control_result("rejected", Some("busy")));
+    }
+    match &inner.owner {
+        None => Some(control_result("rejected", Some("not-owner"))),
+        Some(owner) if owner.source_id != source_id => {
+            Some(control_result("rejected", Some("busy")))
+        }
+        Some(_) => None,
+    }
+}
+
+fn build_control_frame(inner: &mut HubInner, kind: &str, extra: Value) -> Value {
+    inner.sequence = inner.sequence.saturating_add(1);
+    let lease_id = inner
+        .owner
+        .as_ref()
+        .map(|owner| owner.lease_id.clone())
+        .unwrap_or_default();
+    let mut map = serde_json::Map::new();
+    map.insert("controlVersion".into(), json!(1));
+    map.insert("sequence".into(), json!(inner.sequence));
+    map.insert("leaseId".into(), Value::String(lease_id));
+    map.insert("commandId".into(), Value::String(Uuid::new_v4().to_string()));
+    map.insert("leaseMs".into(), json!(CONTROL_LEASE_MS));
+    map.insert("kind".into(), Value::String(kind.into()));
+    if let Value::Object(extra_map) = extra {
+        for (k, v) in extra_map {
+            map.insert(k, v);
+        }
+    }
+    Value::Object(map)
+}
+
+fn interrupt_pending_kind(inner: &mut HubInner, kind: &str) -> Vec<Value> {
+    let ids: Vec<String> = inner
+        .pending
+        .iter()
+        .filter(|(_, p)| p.kind == kind)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut frames = Vec::new();
+    for id in ids {
+        if let Some(pending) = inner.pending.remove(&id) {
+            let _ = pending
+                .tx
+                .send(AckEvent::Done(control_result("interrupted", Some("superseded"))));
+            frames.push(build_control_frame(
+                inner,
+                "cancel",
+                json!({ "targetId": id }),
+            ));
+        }
+    }
+    frames
+}
+
+fn release_owner_inner(inner: &mut HubInner, reason: &str) -> Vec<Value> {
+    if inner.owner.is_none() {
+        return Vec::new();
+    }
+    let pending: Vec<_> = inner.pending.drain().collect();
+    for (_, item) in pending {
+        let _ = item
+            .tx
+            .send(AckEvent::Done(control_result("interrupted", Some(reason))));
+    }
+    let frame = build_control_frame(inner, "release", json!({ "reason": reason }));
+    inner.owner = None;
+    vec![frame]
+}
+
+struct ValidatedPerform {
+    stop: bool,
+    animation: Option<String>,
+    text: Option<String>,
+    duration_ms: Option<u64>,
+}
+
+fn validate_perform(row: &serde_json::Map<String, Value>) -> Result<ValidatedPerform, String> {
+    for key in row.keys() {
+        if !matches!(key.as_str(), "animation" | "text" | "durationMs" | "stop") {
+            return Err("unknown perform field".into());
+        }
+    }
+    if let Some(stop) = row.get("stop") {
+        if stop.as_bool() == Some(true) && row.len() == 1 {
+            return Ok(ValidatedPerform {
+                stop: true,
+                animation: None,
+                text: None,
+                duration_ms: None,
+            });
+        }
+        return Err("invalid stop".into());
+    }
+    let animation = match row.get("animation") {
+        None => None,
+        Some(Value::String(s)) => Some(validate_control_text(s, 160)?),
+        _ => return Err("invalid animation".into()),
+    };
+    let text = match row.get("text") {
+        None => None,
+        Some(Value::String(s)) => Some(validate_control_text(s, 1000)?),
+        _ => return Err("invalid text".into()),
+    };
+    let duration_ms = match row.get("durationMs") {
+        None => None,
+        Some(v) => {
+            let n = v.as_f64().ok_or("invalid durationMs")?;
+            if !n.is_finite() || !(1_000.0..=30_000.0).contains(&n) {
+                return Err("durationMs out of range".into());
+            }
+            Some(n.round() as u64)
+        }
+    };
+    if (animation.is_none() && text.is_none()) || (duration_ms.is_some() && text.is_none()) {
+        return Err("empty perform".into());
+    }
+    Ok(ValidatedPerform {
+        stop: false,
+        animation,
+        text,
+        duration_ms,
+    })
+}
+
+fn validate_stage(row: &serde_json::Map<String, Value>) -> Result<Value, String> {
+    for key in row.keys() {
+        if !matches!(key.as_str(), "position" | "scale" | "pointerEnabled") {
+            return Err("unknown stage field".into());
+        }
+    }
+    let mut out = serde_json::Map::new();
+    if let Some(pos) = row.get("position") {
+        let pos_map = pos.as_object().ok_or("invalid position")?;
+        if pos_map.len() != 2 {
+            return Err("invalid position fields".into());
+        }
+        let x = pos_map
+            .get("x")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            .ok_or("invalid x")?;
+        let y = pos_map
+            .get("y")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            .ok_or("invalid y")?;
+        out.insert("position".into(), json!({ "x": x, "y": y }));
+    }
+    if let Some(scale) = row.get("scale") {
+        let s = scale
+            .as_f64()
+            .filter(|v| v.is_finite() && (0.5..=1.5).contains(v))
+            .ok_or("invalid scale")?;
+        out.insert("scale".into(), json!(s));
+    }
+    if let Some(pointer) = row.get("pointerEnabled") {
+        let p = pointer.as_bool().ok_or("invalid pointerEnabled")?;
+        out.insert("pointerEnabled".into(), json!(p));
+    }
+    if out.is_empty() {
+        return Err("empty stage".into());
+    }
+    Ok(Value::Object(out))
+}
+
+fn validate_control_text(s: &str, max_len: usize) -> Result<String, String> {
+    if s.trim().is_empty() || s.chars().count() > max_len {
+        return Err("invalid control text".into());
+    }
+    if s.chars().any(|c| {
+        matches!(c, '\u{0000}'..='\u{0008}' | '\u{000b}' | '\u{000c}' | '\u{000e}'..='\u{001f}' | '\u{007f}'..='\u{009f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        return Err("control characters rejected".into());
+    }
+    Ok(s.to_owned())
+}
+
+fn as_object(value: Option<&Value>) -> Result<&serde_json::Map<String, Value>, String> {
+    value
+        .and_then(Value::as_object)
+        .ok_or_else(|| "expected JSON object".into())
+}
+
+fn check_version(row: &serde_json::Map<String, Value>) -> Result<(), String> {
+    if row.get("protocolVersion").and_then(Value::as_u64) != Some(HUB_PROTOCOL_VERSION as u64) {
+        return Err("unsupported protocol version".into());
+    }
+    Ok(())
+}
+
+fn parse_uuid_field(row: &serde_json::Map<String, Value>, key: &str) -> Result<String, String> {
+    let value = row
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or("missing uuid field")?;
+    let parsed = Uuid::parse_str(value).map_err(|_| "invalid uuid")?;
+    if parsed.get_version_num() != 4 || parsed.get_variant() != uuid::Variant::RFC4122 {
+        return Err("invalid uuid v4".into());
+    }
+    Ok(value.to_owned())
+}
+
+fn parse_slug_field(row: &serde_json::Map<String, Value>, key: &str) -> Result<String, String> {
+    let value = row
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or("missing slug")?;
+    if value.is_empty()
+        || value.len() > 32
+        || !value.as_bytes()[0].is_ascii_lowercase() && !value.as_bytes()[0].is_ascii_digit()
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return Err("invalid slug".into());
+    }
+    Ok(value.to_owned())
+}
+
+fn parse_text_field(
+    row: &serde_json::Map<String, Value>,
+    key: &str,
+    max: usize,
+) -> Result<String, String> {
+    let value = row
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or("missing text field")?;
+    sanitize_single_line(value, max).ok_or_else(|| "invalid text field".into())
+}
+
+fn parse_optional_text_field(
+    row: &serde_json::Map<String, Value>,
+    key: &str,
+    max: usize,
+) -> Result<Option<String>, String> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(
+            sanitize_single_line(s, max).ok_or("invalid optional text")?,
+        )),
+        _ => Err("invalid optional text".into()),
+    }
+}
+
+fn parse_optional_pid(
+    row: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<u32>, String> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v.as_u64().ok_or("invalid pid")?;
+            if n == 0 || n > i32::MAX as u64 {
+                return Err("pid out of range".into());
+            }
+            Ok(Some(n as u32))
+        }
+    }
+}
+
+fn sanitize_single_line(raw: &str, max_chars: usize) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control()
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || collapsed.chars().count() > max_chars {
+        return None;
+    }
+    Some(collapsed)
+}
+
+fn control_result(status: &str, reason: Option<&str>) -> ControlResult {
+    ControlResult {
+        status: status.into(),
+        reason: reason.map(str::to_owned),
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        ok != 0 && code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(not(windows))]
+fn is_pid_alive(_pid: u32) -> bool {
+    true
+}
+
+#[cfg(windows)]
+fn focus_process_window(target_pid: u32) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
+    };
+
+    struct Search {
+        target_pid: u32,
+        found: HWND,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let search = &mut *(lparam as *mut Search);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        if !GetWindow(hwnd, GW_OWNER).is_null() {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == search.target_pid {
+            search.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    let mut search = Search {
+        target_pid,
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut search as *mut Search as LPARAM);
+        if search.found.is_null() {
+            return Err("no matching window".into());
+        }
+        if IsIconic(search.found) != 0 {
+            ShowWindow(search.found, SW_RESTORE);
+        }
+        if SetForegroundWindow(search.found) == 0 {
+            return Err("could not focus window".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn focus_process_window(_target_pid: u32) -> Result<(), String> {
+    Err("window focus requires Windows".into())
+}
+
+#[tauri::command]
+pub fn hub_report_control_desktop(
+    app: AppHandle,
+    report: ControlDesktopReportPayload,
+    external_busy: bool,
+) {
+    if let Some(server) = app.state::<HubState>().current() {
+        server.report_desktop(report, external_busy);
+    }
+}
+
+#[tauri::command]
+pub fn hub_ack_control(app: AppHandle, ack: ControlAckPayload) {
+    if let Some(server) = app.state::<HubState>().current() {
+        server.acknowledge_control(ack);
+    }
+}
+
+#[tauri::command]
+pub fn hub_release_control(app: AppHandle, release: ControlReleasePayload) {
+    if let Some(server) = app.state::<HubState>().current() {
+        server.release_control_from_desktop(release);
+    }
+}
+
+#[tauri::command]
+pub fn hub_active_sources(app: AppHandle) -> Vec<HubSourceSummary> {
+    app.state::<HubState>()
+        .current()
+        .map(|server| server.active_sources())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn hub_focus_source(app: AppHandle, source_id: String) -> Result<(), String> {
+    let server = app
+        .state::<HubState>()
+        .current()
+        .ok_or("hub unavailable")?;
+    server.focus_source(&source_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct RecordingEmitter {
+        events: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl HubEmitter for RecordingEmitter {
+        fn emit_json(&self, event: &str, payload: Value) {
+            self.events
+                .lock()
+                .unwrap()
+                .push((event.to_owned(), payload));
+        }
+    }
+
+    fn http_request(
+        port: u16,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&Value>,
+    ) -> (u16, String) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let encoded = body.map(|v| serde_json::to_vec(v).unwrap());
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+        if let Some(tok) = token {
+            req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+        }
+        if let Some(bytes) = &encoded {
+            req.push_str("Content-Type: application/json\r\n");
+            req.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
+        }
+        req.push_str("\r\n");
+        stream.write_all(req.as_bytes()).unwrap();
+        if let Some(bytes) = &encoded {
+            stream.write_all(bytes).unwrap();
+        }
+        stream.flush().unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        (status, rest.to_owned())
+    }
+
+    #[test]
+    fn hub_authenticates_writes_and_cleans_descriptor_and_tracks_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.json");
+        let emitter = Arc::new(RecordingEmitter::default());
+        let server = HubServer::start(Some(path.clone()), emitter.clone()).unwrap();
+
+        let disk: HubRuntimeDescriptor =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk.port, server.port);
+        assert_eq!(disk.token, server.token);
+        assert_eq!(disk.token.len(), 43);
+
+        assert_eq!(http_request(server.port, "GET", "/v1/health", None, None).0, 401);
+        assert_eq!(
+            http_request(server.port, "GET", "/v1/health", Some("wrong"), None).0,
+            401
+        );
+        assert_eq!(
+            http_request(server.port, "GET", "/v1/health", Some(&server.token), None).0,
+            204
+        );
+
+        let source_id = Uuid::new_v4().to_string();
+        let (status, _) = http_request(
+            server.port,
+            "POST",
+            "/v1/source/register",
+            Some(&server.token),
+            Some(&json!({
+                "protocolVersion": 1,
+                "sourceId": source_id,
+                "agent": "codex",
+                "name": "Codex",
+                "persistent": true,
+                "pid": std::process::id(),
+                "sessionTitle": "starlite-dsh"
+            })),
+        );
+        assert_eq!(status, 204);
+        assert_eq!(server.active_sources().len(), 1);
+
+        let (status, _) = http_request(
+            server.port,
+            "POST",
+            "/v1/event",
+            Some(&server.token),
+            Some(&json!({
+                "protocolVersion": 1,
+                "sourceId": source_id,
+                "agent": "codex",
+                "name": "Codex",
+                "state": "working",
+                "activity": "editing",
+                "toolName": "edit_file"
+            })),
+        );
+        assert_eq!(status, 204);
+
+        let (status, _) = http_request(
+            server.port,
+            "POST",
+            "/v1/source/unregister",
+            Some(&server.token),
+            Some(&json!({
+                "protocolVersion": 1,
+                "sourceId": source_id
+            })),
+        );
+        assert_eq!(status, 204);
+        assert!(server.active_sources().is_empty());
+
+        server.stop();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn hub_control_enforces_single_owner_and_awaits_desktop_ack() {
+        let emitter = Arc::new(RecordingEmitter::default());
+        let server = HubServer::start(None, emitter.clone()).unwrap();
+        server.report_desktop(
+            ControlDesktopReportPayload {
+                control_version: 1,
+                enabled: true,
+                available: true,
+                model: Some(ControlModelReport {
+                    revision: Uuid::new_v4().to_string(),
+                    title: "Weiguang".into(),
+                    animations: vec![ControlAnimationReport {
+                        name: "HappyWave".into(),
+                        duration_ms: 1500.0,
+                    }],
+                }),
+                preferences: ControlPreferencesReport {
+                    bubbles_visible: true,
+                    pointer_enabled: true,
+                    scale: 1.0,
+                },
+            },
+            false,
+        );
+
+        let source_a = Uuid::new_v4().to_string();
+        let source_b = Uuid::new_v4().to_string();
+
+        // Spawn a mock desktop ACKer that replies to hub-control-frame events.
+        let ack_server = Arc::clone(&server);
+        let ack_emitter = Arc::clone(&emitter);
+        let stop_acker = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop_acker);
+        let ack_thread = thread::spawn(move || {
+            let mut cursor = 0usize;
+            while !stop_flag.load(Ordering::Relaxed) {
+                let pending: Vec<Value> = {
+                    let events = ack_emitter.events.lock().unwrap();
+                    if cursor < events.len() {
+                        let slice = events[cursor..]
+                            .iter()
+                            .filter(|(name, _)| name == "hub-control-frame")
+                            .map(|(_, v)| v.clone())
+                            .collect();
+                        cursor = events.len();
+                        slice
+                    } else {
+                        Vec::new()
+                    }
+                };
+                for frame in pending {
+                    let lease_id = frame["leaseId"].as_str().unwrap().to_owned();
+                    let command_id = frame["commandId"].as_str().unwrap().to_owned();
+                    ack_server.acknowledge_control(ControlAckPayload {
+                        control_version: 1,
+                        lease_id: lease_id.clone(),
+                        command_id: command_id.clone(),
+                        status: "started".into(),
+                        reason: None,
+                    });
+                    ack_server.acknowledge_control(ControlAckPayload {
+                        control_version: 1,
+                        lease_id,
+                        command_id,
+                        status: "completed".into(),
+                        reason: None,
+                    });
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        let (status, body) = http_request(
+            server.port,
+            "POST",
+            "/v1/control/command",
+            Some(&server.token),
+            Some(&json!({
+                "protocolVersion": 1,
+                "sourceId": source_a,
+                "sessionTitle": "Antigravity",
+                "action": "acquire"
+            })),
+        );
+        assert_eq!(status, 200);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["status"], "completed");
+
+        // Second source gets rejected as busy.
+        let (status, body) = http_request(
+            server.port,
+            "POST",
+            "/v1/control/command",
+            Some(&server.token),
+            Some(&json!({
+                "protocolVersion": 1,
+                "sourceId": source_b,
+                "action": "acquire"
+            })),
+        );
+        assert_eq!(status, 200);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["status"], "rejected");
+        assert_eq!(parsed["reason"], "busy");
+
+        // Owner performs a catalogued animation + bubble.
+        let (status, body) = http_request(
+            server.port,
+            "POST",
+            "/v1/control/command",
+            Some(&server.token),
+            Some(&json!({
+                "protocolVersion": 1,
+                "sourceId": source_a,
+                "action": "perform",
+                "perform": { "animation": "HappyWave", "text": "Hello!", "durationMs": 2000 }
+            })),
+        );
+        assert_eq!(status, 200);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["status"], "completed");
+
+        // Unknown animation is rejected before reaching desktop.
+        let (status, body) = http_request(
+            server.port,
+            "POST",
+            "/v1/control/command",
+            Some(&server.token),
+            Some(&json!({
+                "protocolVersion": 1,
+                "sourceId": source_a,
+                "action": "perform",
+                "perform": { "animation": "NotInCatalog" }
+            })),
+        );
+        assert_eq!(status, 200);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["status"], "rejected");
+        assert_eq!(parsed["reason"], "unknown-animation");
+
+        // External busy (DSH owns pet) blocks inspect/acquire for Hub sources after release.
+        let (status, _) = http_request(
+            server.port,
+            "POST",
+            "/v1/control/command",
+            Some(&server.token),
+            Some(&json!({
+                "protocolVersion": 1,
+                "sourceId": source_a,
+                "action": "release"
+            })),
+        );
+        assert_eq!(status, 200);
+
+        stop_acker.store(true, Ordering::Relaxed);
+        let _ = ack_thread.join();
+        server.stop();
+    }
+}

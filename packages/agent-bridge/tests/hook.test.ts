@@ -115,9 +115,12 @@ describe("agent-bridge hook normalization", () => {
     expect(isOpaqueRef(a)).toBe(true);
 
     expect(toolActivity("run_command")).toBe("command");
+    expect(toolActivity("default_api:exec_command")).toBe("command");
     expect(toolActivity("apply_patch")).toBe("editing");
+    expect(toolActivity("functions.edit_file")).toBe("editing");
     expect(toolActivity("read_file")).toBe("reading");
     expect(toolActivity("grep_search")).toBe("searching");
+    expect(toolActivity("web_search")).toBe("searching");
     expect(toolActivity("custom_tool")).toBe("tool");
   });
 

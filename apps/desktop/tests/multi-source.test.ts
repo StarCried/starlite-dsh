@@ -80,7 +80,22 @@ describe("MultiSourceAggregator & PetAgentBar", () => {
     expect(aggregator.current().channel).toBe("hub");
     expect(aggregator.current().hubSourceId).toBe(SRC_CODEX);
     expect(aggregator.current().supportsBilling).toBe(false);
-    expect(aggregator.current().snapshot.bubble?.text).toBe("正在使用 edit_file…");
+    expect(aggregator.current().snapshot.bubble?.text).toBe("正在编辑文件…");
+
+    // Third-party MCP tool names format cleanly instead of exposing raw double-underscore prefixes.
+    aggregator.updateHubEvent({
+      sourceId: SRC_CODEX,
+      agent: "codex",
+      name: "Codex",
+      persistent: true,
+      canFocus: true,
+      state: "working",
+      activity: "tool",
+      toolName: "mcp__blender__render_scene",
+      sessionTitle: "starlite-dsh",
+      emittedAt: 10_150,
+    });
+    expect(aggregator.current().snapshot.bubble?.text).toBe("正在使用 blender / render_scene…");
 
     // Antigravity error outranks Codex working.
     aggregator.updateHubEvent({

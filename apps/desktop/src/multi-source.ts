@@ -683,15 +683,39 @@ export class MultiSourceAggregator {
   }
 }
 
+const SEMANTIC_WORKING_BUBBLES: Partial<Record<PetActivity, string>> = {
+  command: "正在运行命令…",
+  editing: "正在编辑文件…",
+  reading: "正在读取文件…",
+  searching: "正在搜索内容…",
+  compacting: "正在压缩上下文…",
+};
+
+export function formatReadableToolName(raw: string): string {
+  const trimmed = raw.trim().replace(/^(?:default_api:|functions\.|tools\.)/iu, "");
+  const mcpMatch = /^mcp__([^_][^]*?)__([^]+)$/u.exec(trimmed);
+  if (mcpMatch) {
+    return `${mcpMatch[1]} / ${mcpMatch[2]}`;
+  }
+  return trimmed || raw.trim();
+}
+
 function defaultHubBubble(event: HubStateEvent): PetBubble | undefined {
   if (event.state === "idle") return undefined;
-  if (event.state === "working" && event.toolName) {
-    return { kind: "tool", text: `正在使用 ${event.toolName}…` };
+  if (event.state === "working") {
+    const semantic = event.activity ? SEMANTIC_WORKING_BUBBLES[event.activity] : undefined;
+    if (semantic) {
+      return { kind: "tool", text: semantic };
+    }
+    if (event.toolName) {
+      return { kind: "tool", text: `正在使用 ${formatReadableToolName(event.toolName)}…` };
+    }
+    return { kind: "notice", text: "工作中…" };
   }
   if (event.state === "approval") {
     return {
       kind: "notice",
-      text: event.toolName ? `等待批准：${event.toolName}` : "等待输入…",
+      text: event.toolName ? `等待批准：${formatReadableToolName(event.toolName)}` : "等待输入…",
     };
   }
   if (event.state === "completed") return { kind: "notice", text: "任务已完成" };

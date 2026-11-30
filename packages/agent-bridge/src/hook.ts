@@ -83,24 +83,35 @@ export function deterministicSourceId(seed: string): string {
 }
 
 export function toolActivity(name: string): PetActivity {
-  if (/^(?:bash|pwsh|shell|run_command|execute_command|exec_command|terminal)$/iu.test(name)) {
+  const normalized = name.trim().replace(/^(?:default_api:|functions\.|tools\.)/iu, "");
+  if (
+    /^(?:bash|pwsh|powershell|shell|run_command|execute_command|exec_command|terminal|command_status|send_command_input)$/iu.test(
+      normalized,
+    )
+  ) {
     return "command";
   }
   if (
-    /^(?:edit|write|replace_file_content|multi_replace_file_content)$/iu.test(name) ||
-    /(?:str_replace|edit_file|write_file|apply_patch|create_file|write_to_file)/iu.test(name)
+    /^(?:edit|write|replace_file_content|multi_replace_file_content|notebook_edit)$/iu.test(
+      normalized,
+    ) ||
+    /(?:str_replace|edit_file|write_file|apply_patch|create_file|write_to_file)/iu.test(normalized)
   ) {
     return "editing";
   }
   if (
-    /^(?:read|read_image|ls|view_file|view_file_outline|view_code_item)$/iu.test(name) ||
-    /(?:read_file|list_files|list_dir|fs_read|fs_list)/iu.test(name)
+    /^(?:read|read_image|ls|view_file|view_file_outline|view_code_item|read_resource|list_resources)$/iu.test(
+      normalized,
+    ) ||
+    /(?:read_file|list_files|list_dir|fs_read|fs_list)/iu.test(normalized)
   ) {
     return "reading";
   }
   if (
-    /^(?:glob|grep|find_by_name|grep_search|search_web)$/iu.test(name) ||
-    /(?:search|grep|find_files)/iu.test(name)
+    /^(?:glob|grep|find_by_name|grep_search|search_web|web_search|read_url_content|web_fetch|fetch_url)$/iu.test(
+      normalized,
+    ) ||
+    /(?:search|grep|find_files)/iu.test(normalized)
   ) {
     return "searching";
   }

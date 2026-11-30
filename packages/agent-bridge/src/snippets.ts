@@ -18,9 +18,13 @@ export function antigravityMcpConfig(options: SnippetOptions): Record<string, un
 }
 
 export function antigravityHooksConfig(options: SnippetOptions): Record<string, unknown> {
-  const quote = (value: string) => `"${value.replace(/"/gu, '\\"')}"`;
-  const exeFlag = options.executablePath ? ` --exe ${quote(options.executablePath)}` : "";
-  const cmd = `${quote(options.nodePath ?? "node")} ${quote(options.cliPath)} hook --agent antigravity${exeFlag}`;
+  // Windows `cmd /c` strips the first and last quotes if multiple arguments are
+  // quoted, breaking paths with spaces like `C:\Program Files\nodejs\node.exe`.
+  const quoteIfNeeded = (value: string) =>
+    /\s/u.test(value) ? `"${value.replace(/"/gu, '\\"')}"` : value;
+  const nodeBin = options.nodePath && !/\s/u.test(options.nodePath) ? options.nodePath : "node";
+  const exeFlag = options.executablePath ? ` --exe ${quoteIfNeeded(options.executablePath)}` : "";
+  const cmd = `${nodeBin} ${quoteIfNeeded(options.cliPath)} hook --agent antigravity${exeFlag}`;
   // Deliberately omit PreToolUse so StarLite never interferes with Antigravity tool permissions.
   return {
     starlite: {

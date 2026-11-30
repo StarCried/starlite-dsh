@@ -191,7 +191,7 @@ export async function runHookCommand(
         persistent: false,
         ...(windowPid !== undefined ? { windowPid } : {}),
       },
-      { autoLaunch: normalized.shouldLaunch, waitMs: 1_500 },
+      { autoLaunch: normalized.shouldLaunch, waitMs: 3_000 },
     )
     .catch(() => undefined);
   return normalized;

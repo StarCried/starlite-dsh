@@ -43,13 +43,13 @@ export class PetVisitorToolbar {
     this.#enabled=enabled;
     if(!enabled)this.clear();
   }
-  pointer(x:number,y:number,portrait:PortraitRect): void {
+  pointer(x:number,y:number,portrait:PortraitRect,extraRect?:PortraitRect): void {
     if(!Number.isFinite(x) || !Number.isFinite(y))return;
     if(this.#lastPoint?.x===x&&this.#lastPoint.y===y)return;
     this.#lastPoint={x,y};
     if(!this.#enabled)return;
     const near=(r:PortraitRect)=>x>=r.left-NEAR_MARGIN&&x<=r.left+r.width+NEAR_MARGIN&&y>=r.top-NEAR_MARGIN&&y<=r.top+r.height+NEAR_MARGIN;
-    this.#near=near(portrait)||near(this.rect);
+    this.#near=near(portrait)||near(this.rect)||Boolean(extraRect&&near(extraRect));
     if(this.#near){this.#stopTimer();this.#show(true);}
     else this.#leave();
   }

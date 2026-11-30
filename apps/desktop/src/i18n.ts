@@ -306,6 +306,7 @@ export const EN: Readonly<Record<string, string>> = {
   "等待确认，请查看 {agent}": "Awaiting confirmation. Check {agent}.",
   "切换到 {agent}": "Switch to {agent}",
   "暂时无法切换到 {agent}": "Could not switch to {agent}",
+  "运行中的 Agent": "Active Agents",
   "StarLite · 等待连接": "StarLite · Waiting to connect",
   "开启后，已连接的 Agent 会话可临时播放动作、显示气泡和调整位置。拖动角色、更改设置或退出接管会恢复自动模式。": "When enabled, a connected Agent session can temporarily play motions, show bubbles, and adjust placement. Dragging the character, changing settings, or releasing control restores automatic mode.",
 };

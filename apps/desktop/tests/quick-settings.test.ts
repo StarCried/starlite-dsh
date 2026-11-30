@@ -4,15 +4,15 @@ import type {DesktopSettings} from "../src/types.js";
 
 const settings:DesktopSettings={schemaVersion:4,preferences:{fps:60,scale:.67,maxDevicePixelRatio:1,privacyMode:false,bubbleMode:"compact",performanceOverlay:false},activeModelId:null,models:[]};
 function fixture(next=settings){
-  const actions:PetQuickSettingsActions={readSettings:()=>next,readUi:()=>({paused:false,visible:true,clickThrough:false}),patch:vi.fn(async()=>{}),pause:vi.fn(async()=>{}),hide:vi.fn(async()=>{}),restorePosition:vi.fn(async()=>{}),openSettings:vi.fn(async()=>{}),openDsh:vi.fn(async()=>{}),selectModel:vi.fn(async()=>{})};
+  const actions:PetQuickSettingsActions={readSettings:()=>next,readUi:()=>({paused:false,visible:true,clickThrough:false}),patch:vi.fn(async()=>{}),pause:vi.fn(async()=>{}),hide:vi.fn(async()=>{}),restorePosition:vi.fn(async()=>{}),openSettings:vi.fn(async()=>{}),selectModel:vi.fn(async()=>{})};
   const close=vi.fn();return{actions,close,menu:petQuickSettings(actions,close)};
 }
 
 it("offers only approved quick controls and keeps application actions outside interaction toggles",()=>{
   const f=fixture(),items=f.menu.tabs.flatMap(tab=>tab.items);
   expect(f.menu.tabs.map(tab=>tab.label)).toEqual(["显示","互动","Agent"]);
-  expect(items.map(item=>item.id)).toEqual(["size","reset-size","position","fps","performance","environment-lighting","environment-strength","pointer","bubbles","pause","hide","bubble-mode","privacy","session-control","open-dsh","settings"]);
-  expect(items.some(item=>/偶发|点击回应|查看费用/u.test(item.label))).toBe(false);
+  expect(items.map(item=>item.id)).toEqual(["size","reset-size","position","fps","performance","environment-lighting","environment-strength","pointer","bubbles","pause","hide","bubble-mode","privacy","session-control","settings"]);
+  expect(items.some(item=>/偶发|点击回应|查看费用|打开当前会话|切换到/u.test(item.label))).toBe(false);
 });
 it("keeps session control opt-in and exposes a clear owner exit without changing the preference",async()=>{
   const f=fixture(),toggle=f.menu.tabs[2]!.items.find(item=>item.id==="session-control")!;

@@ -2,21 +2,50 @@ import { t, format, hostNotice } from "./i18n.js";
 import type {PetSnapshot,PetActivity,PetInteraction,PetAnswer} from "@starcried/starlite-dsh-protocol";
 import type {DesktopPreferences} from "./types.js";
 import {createQuestionForm} from "./question-form.js";
+import {createAgentIconElement,hasBuiltinBrandIcon} from "./agent-icons.js";
 
 const ACTIVITIES:Record<PetActivity,string>={thinking:"思考中",responding:"输出中",command:"运行命令",editing:"编辑文件",reading:"读取文件",searching:"搜索中",compacting:"压缩上下文",tool:"使用工具",waiting:"等待输入",completed:"已完成",error:"出错",blocked:"遇到阻碍",idle:"待机"};
 const STATE_ACTIVITY={thinking:"思考中",working:"工作中",completed:"已完成",error:"发生错误，请查看 DSH",blocked:"任务被阻塞，请查看 DSH",approval:"等待确认，请查看 DSH",idle:"待机"};
 
-export function renderPlainBubble(element:HTMLElement,text:string,kind:string,title?:string):void{
+export interface BubbleAgentIcon {
+  readonly id: string;
+  readonly name: string;
+}
+
+export function renderPlainBubble(
+  element:HTMLElement,
+  text:string,
+  kind:string,
+  title?:string,
+  agentIcon?:BubbleAgentIcon,
+):void{
+  const doc=element.ownerDocument;
   let content=element.querySelector<HTMLSpanElement>(".bubble-content"),heading=element.querySelector<HTMLSpanElement>(".bubble-title");
-  if(!content){content=document.createElement("span");content.className="bubble-content";element.replaceChildren(content);heading=null;}
-  if(title){if(!heading){heading=document.createElement("span");heading.className="bubble-title";element.prepend(heading)}heading.textContent=title;}else heading?.remove();
+  if(!content){content=doc.createElement("span");content.className="bubble-content";element.replaceChildren(content);heading=null;}
+  if(title||agentIcon){
+    if(!heading){heading=doc.createElement("span");heading.className="bubble-title";element.prepend(heading);}
+    const parts:Node[]=[];
+    if(agentIcon){
+      parts.push(createAgentIconElement(doc,agentIcon.id,agentIcon.name,"light","bubble-agent-icon"));
+    }
+    if(title){
+      const titleSpan=doc.createElement("span");
+      titleSpan.className="bubble-title-text";
+      titleSpan.textContent=title;
+      parts.push(titleSpan);
+    }
+    if(agentIcon&&!title)heading.dataset.iconOnly="true";
+    else delete heading.dataset.iconOnly;
+    heading.replaceChildren(...parts);
+  }else heading?.remove();
   content.textContent=text;element.dataset.bubbleKind=kind;delete element.dataset.interactive;element.hidden=false;
   delete element.dataset.bubbleMode;
 }
 export function renderBubble(element:HTMLElement,snapshot:PetSnapshot,privacy:boolean,mode:DesktopPreferences["bubbleMode"]="compact"):void{
   if(snapshot.state==="idle"){element.hidden=true;element.replaceChildren();delete element.dataset.bubbleKind;delete element.dataset.interactive;return;}
   const source=snapshot.source;
-  const isCustomSource=Boolean(source&&source.id!=="dsh");
+  const agentId=source?.id??"dsh";
+  const isCustomSource=agentId!=="dsh";
   const agentName=source?.name??"DSH";
   const activityText=():string=>{
     if(snapshot.activity==="waiting"&&!snapshot.inputRequest){
@@ -31,10 +60,16 @@ export function renderBubble(element:HTMLElement,snapshot:PetSnapshot,privacy:bo
   };
   const content=snapshot.bubble;
   const text=privacy||mode==="compact"?activityText():content?(content.kind==="notice"||content.kind==="tool"?hostNotice(content.text):content.text):activityText();
-  const title=privacy?agentName:isCustomSource
-    ?(snapshot.session?.title&&snapshot.session.title!==agentName?`${agentName} · ${snapshot.session.title}`:snapshot.session?.title??agentName)
-    :(snapshot.session?.title??t("DSH 会话"));
-  renderPlainBubble(element,text,privacy||mode==="compact"?"notice":snapshot.bubble?.kind??"notice",title);
+  const rawTitle=!privacy?snapshot.session?.title?.trim():undefined;
+  const distinctTitle=rawTitle&&rawTitle!==agentName?rawTitle:undefined;
+  const fallbackTitle=!distinctTitle&&!hasBuiltinBrandIcon(agentId)?agentName:undefined;
+  renderPlainBubble(
+    element,
+    text,
+    privacy||mode==="compact"?"notice":snapshot.bubble?.kind??"notice",
+    distinctTitle??fallbackTitle,
+    {id:agentId,name:agentName},
+  );
   element.dataset.bubbleMode=privacy?"compact":mode;
 }
 
@@ -57,14 +92,26 @@ export class WorkBubble {
       this.#hostFrame={sequence:snapshot.sequence,emittedAt:snapshot.emittedAt,receivedAt:performance.now()};
       if(key&&key===this.#key)this.#refreshCountdown?.(this.#hostFrame);
     }
-    if(key&&key===this.#key){const title=this.element.querySelector(".bubble-title");if(title)title.textContent=snapshot.session!.title;return;}
+    if(key&&key===this.#key){
+      const title=this.element.querySelector(".bubble-title-text")??this.element.querySelector(".bubble-title");
+      if(title)title.textContent=snapshot.session!.title;
+      return;
+    }
     this.#stopCountdown();++this.#generation;this.#key=key;
     if(!key){renderBubble(this.element,snapshot,preferences.privacyMode,preferences.bubbleMode);this.actions.changed();return;}
     this.#load(snapshot);
   }
   #load(snapshot:PetSnapshot):void{
     const generation=this.#generation,requestId=snapshot.inputRequest!,sessionRef=snapshot.session!.ref;
-    renderPlainBubble(this.element,t("正在加载输入…"),"notice",snapshot.session!.title);this.element.dataset.interactive="true";
+    const source=snapshot.source;
+    renderPlainBubble(
+      this.element,
+      t("正在加载输入…"),
+      "notice",
+      snapshot.session!.title,
+      {id:source?.id??"dsh",name:source?.name??"DSH"},
+    );
+    this.element.dataset.interactive="true";
     const body=this.element.querySelector(".bubble-content")!,open=document.createElement("button"),retry=document.createElement("button"),status=document.createElement("span");
     body.className="question-body";open.type="button";open.textContent=t("转到 DSH 回答");retry.type="button";retry.textContent=t("重试");retry.hidden=true;
     status.className="question-status question-navigation-status";status.setAttribute("role","status");status.hidden=true;

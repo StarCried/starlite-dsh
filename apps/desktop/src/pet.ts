@@ -13,7 +13,9 @@ import {parsePetConnectionUrl, type ControlDesktopReport, type ControlFrame} fro
 import type { PetSnapshot, WidgetController } from "./vendor-types.js";
 import type { DesktopSettings, ModelAdjustments } from "./types.js";
 import { StatusConnection } from "./connection.js";
-import { MultiSourceAggregator, type AggregatedSelection, type HubSourceSummary, type HubStateEvent } from "./multi-source.js";
+import { MultiSourceAggregator, type AgentPresence, type AggregatedSelection, type HubSourceSummary, type HubStateEvent } from "./multi-source.js";
+import { AGENT_BAR_RESERVE, PetAgentBar } from "./agent-bar.js";
+import { applyResolvedAgentIcons, missingAgentIconIds, type AgentIconUrls } from "./agent-icons.js";
 import { createModelSlot, createQuickMenu, createVisitorToolbar, loadModelDragGesture, mountModel } from "./renderer.js";
 import {PetVisitorToolbar, portraitWithToolbar, steppedPetScale} from "./visitor-toolbar.js";
 import {createPetQuickMenu, type PetUiState, type PetQuickMenu} from "./quick-settings.js";
@@ -86,6 +88,9 @@ export async function startPet(): Promise<void> {
   let ui:PetUiState={paused:false,visible:true,clickThrough:false};
   let quickMenu:PetQuickMenu|undefined;
   let visitorToolbar:PetVisitorToolbar|undefined;
+  let agentBar:PetAgentBar|undefined;
+  let sources:MultiSourceAggregator|undefined;
+  let foregroundPollTimer:ReturnType<typeof setInterval>|undefined;
   let resetHostMotion=false;
   let menuOpenGeneration=0;
   let connected = false;
@@ -135,6 +140,21 @@ export async function startPet(): Promise<void> {
       try{while(menuRegionPending!==undefined){const region=menuRegionPending;menuRegionPending=undefined;await geometryInvoke("set_menu_interaction_region",{region});}}
       catch{quickMenu?.close();visitorToolbar?.clear();}
       finally{menuRegionSending=false;}
+    })();
+  };
+  let agentBarRegionPending:Region|undefined,agentBarRegionSending=false;
+  const updateAgentBarRegion=()=>{
+    const visible=ui.visible&&!ui.clickThrough&&!viewport.pending&&!quickMenu?.isOpen&&Boolean(agentBar?.visible);
+    const rect=visible?agentBar?.rect:undefined;
+    const left=Math.max(0,rect?.left??0),top=Math.max(0,rect?.top??0),right=Math.min(innerWidth,(rect?.left??0)+(rect?.width??0)),bottom=Math.min(innerHeight,(rect?.top??0)+(rect?.height??0));
+    agentBarRegionPending=visible&&document.visibilityState==="visible"&&right>left&&bottom>top
+      ?{left,top,width:right-left,height:bottom-top,viewportWidth:innerWidth,viewportHeight:innerHeight}:null;
+    if(agentBarRegionSending)return;
+    agentBarRegionSending=true;
+    void (async()=>{
+      try{while(agentBarRegionPending!==undefined){const region=agentBarRegionPending;agentBarRegionPending=undefined;await geometryInvoke("set_agent_bar_interaction_region",{region});}}
+      catch{agentBar?.clear();}
+      finally{agentBarRegionSending=false;}
     })();
   };
   let availabilityQueue=Promise.resolve();
@@ -214,19 +234,24 @@ export async function startPet(): Promise<void> {
         }
       }
     }),
-    ()=>{resetHostMotion=true;hostPosition.invalidate();interaction.invalidateForViewport();samplingOverlay.clear();regionPending=null;menuRegionPending=null;},
-    ()=>{visitorToolbar?.place(viewport.modelRect);updateRegion();updateMenuRegion();void hostPosition.sync().catch(()=>{});},
+    ()=>{resetHostMotion=true;hostPosition.invalidate();interaction.invalidateForViewport();samplingOverlay.clear();regionPending=null;menuRegionPending=null;agentBarRegionPending=null;},
+    ()=>{visitorToolbar?.place(viewport.modelRect);agentBar?.place(viewport.modelRect,viewport.bubbleAnchor,innerWidth);updateRegion();updateMenuRegion();updateAgentBarRegion();void hostPosition.sync().catch(()=>{});},
     ()=>{void window.hide();void invoke("open_settings");},
     bubble,updateRegion,
   );
-  const syncBubbleAnchor = () => viewport.setBubbleAnchor(controller?.getBubbleAnchor?.());
+  const syncBubbleAnchor = () => {
+    viewport.setBubbleAnchor(controller?.getBubbleAnchor?.());
+    agentBar?.place(viewport.modelRect,viewport.bubbleAnchor,innerWidth);
+    updateAgentBarRegion();
+  };
   // The runtime emits this after resize/reprojection. Read the current mounted
   // controller rather than retaining a callback into a replaced model.
   host.addEventListener("model-viewport-change",syncBubbleAnchor);
   host.addEventListener("model-camera-change",syncBubbleAnchor);
   await listen<{x: number; y: number}>("pet-cursor", ({payload}) => {
     controller?.setPointerPosition(payload.x, payload.y);
-    visitorToolbar?.pointer(payload.x,payload.y,viewport.modelRect);
+    visitorToolbar?.pointer(payload.x,payload.y,viewport.modelRect,agentBar?.estimatedRect);
+    agentBar?.pointer(payload.x,payload.y,viewport.modelRect,visitorToolbar?.rect);
   });
   const stopMovement = await window.onMoved(() => {
     void hostPosition.sync().catch(()=>{});
@@ -238,6 +263,7 @@ export async function startPet(): Promise<void> {
     syncBubbleAnchor();
     updateRegion();
     updateMenuRegion();
+    updateAgentBarRegion();
     void hostPosition.sync().catch(()=>{});
   };
   globalThis.addEventListener("resize",syncWindowGeometry);
@@ -245,6 +271,78 @@ export async function startPet(): Promise<void> {
   empty.addEventListener("click", () => {
     void invoke("open_settings");
   });
+
+  const stopForegroundWatch = () => {
+    if (foregroundPollTimer !== undefined) {
+      clearInterval(foregroundPollTimer);
+      foregroundPollTimer = undefined;
+    }
+  };
+  const refreshForegroundAgents = () => {
+    if (closing || !connected || !sources) return;
+    void Promise.resolve(invoke<string[]>("get_foreground_agent_ids"))
+      .then(ids => {
+        if (!closing && Array.isArray(ids)) {
+          sources?.syncForegroundAgents(ids);
+        }
+      })
+      .catch(() => {});
+  };
+  const syncForegroundWatch = () => {
+    const shouldPoll =
+      !closing &&
+      connected &&
+      ui.visible &&
+      document.visibilityState === "visible" &&
+      Boolean(sources?.hasUnreadAgents());
+    if (!shouldPoll) {
+      stopForegroundWatch();
+      return;
+    }
+    if (foregroundPollTimer === undefined) {
+      refreshForegroundAgents();
+      foregroundPollTimer = setInterval(refreshForegroundAgents, 1_500);
+    }
+  };
+  const ensureAgentIcons = (online: readonly AgentPresence[]) => {
+    const missing = missingAgentIconIds(online.map(a => a.id));
+    if (!missing.length) return;
+    void Promise.resolve(
+      invoke<Record<string, AgentIconUrls>>("get_agent_icons", {
+        agents: missing.map(id => ({
+          id,
+          sourceId: online.find(a => a.id === id)?.hubSourceId ?? null,
+        })),
+      }),
+    )
+      .then(assets => {
+        if (!closing && assets && typeof assets === "object") {
+          applyResolvedAgentIcons(assets, document);
+        }
+      })
+      .catch(() => {});
+  };
+  const syncAgentBar = () => {
+    if (!sources) return;
+    const online = sources.onlineAgents();
+    ensureAgentIcons(online);
+    const enabled =
+      !closing &&
+      connected &&
+      modelAvailable() &&
+      Boolean(controller) &&
+      ui.visible &&
+      !ui.clickThrough &&
+      document.visibilityState === "visible" &&
+      !quickMenu?.isOpen &&
+      online.length > 0;
+    viewport.setAgentBarReserved(online.length > 0 ? AGENT_BAR_RESERVE : 0);
+    agentBar?.update(online, settings.preferences.privacyMode);
+    agentBar?.place(viewport.modelRect, viewport.bubbleAnchor, innerWidth);
+    agentBar?.configure(enabled);
+    updateAgentBarRegion();
+    syncForegroundWatch();
+  };
 
   const syncRendering = () => {
     const paused = !connected || !modelAvailable() || !ui.visible || pausedByTray || document.visibilityState !== "visible";
@@ -257,7 +355,8 @@ export async function startPet(): Promise<void> {
     environmentLighting.configure(controller,settings.preferences.environmentLightingEnabled!==false,settings.preferences.environmentLightingStrength??1,!paused&&connected&&!closing);
     if(document.visibilityState!=="visible")quickMenu?.close();
     syncVisitorToolbar();
-    syncInputAvailable();syncControlReport();updateRegion();updateMenuRegion();
+    syncAgentBar();
+    syncInputAvailable();syncControlReport();updateRegion();updateMenuRegion();updateAgentBarRegion();
   };
   const syncVisitorToolbar=()=>{
     const p=settings.preferences;
@@ -379,12 +478,14 @@ export async function startPet(): Promise<void> {
 
   const beginOfflineCountdown = (delayMs = OFFLINE_EXIT_MS, checkSettingsWindow = false) => {
     connected = false;
+    stopForegroundWatch();
     lastDshControlReport = "";
     lastHubControlReport = "";
     presenter?.disconnect();
     controlChannel = undefined;
     environmentLighting.configure(controller,false,settings.preferences.environmentLightingStrength??1,false);
     quickMenu?.close();
+    agentBar?.clear();
     fees.cancel();
     cancelClick();workBubble.clear();
     animator?.disconnected();
@@ -404,7 +505,7 @@ export async function startPet(): Promise<void> {
     }, delayMs);
   };
 
-  const sources = new MultiSourceAggregator(selection => {
+  sources = new MultiSourceAggregator(selection => {
     const previous = latestSnapshot;
     latestSelection = selection;
     latestSnapshot = selection.snapshot;
@@ -416,6 +517,7 @@ export async function startPet(): Promise<void> {
       cancelClick();
     }
     quickMenu?.refresh();
+    syncAgentBar();
     if (presenter?.busy) return;
     if (selection.activeCount > 0) {
       animator?.apply(selection.snapshot);
@@ -435,6 +537,7 @@ export async function startPet(): Promise<void> {
     const enabled = model?.backend === "vrm";
     fees.cancel(); cancelClick(); workBubble.clear(); bubble.hidden = true;
     visitorToolbar?.configure(false);
+    agentBar?.configure(false);
     animator?.disconnected(); animator = undefined;
     environmentLighting.configure(undefined,false,next.preferences.environmentLightingStrength??1,false);
     slot.destroy(); controller = undefined;
@@ -481,11 +584,12 @@ export async function startPet(): Promise<void> {
     const open=quickMenu?.isOpen===true;
     if(!open)++menuOpenGeneration;
     syncVisitorToolbar();
+    syncAgentBar();
     updateMenuRegion();
   };
-  const closeQuickMenu=()=>{++menuOpenGeneration;quickMenu?.close();visitorToolbar?.clear();cancelClick();syncMenuSurface();};
+  const closeQuickMenu=()=>{++menuOpenGeneration;quickMenu?.close();visitorToolbar?.clear();agentBar?.clear();cancelClick();syncMenuSurface();};
   globalThis.addEventListener("blur",closeQuickMenu);
-  globalThis.addEventListener("pagehide", () => { closing=true;presenter?.disconnect(); sources.destroy(); environmentLighting.destroy(); samplingOverlay.destroy(); if(offlineTimer)clearTimeout(offlineTimer); connectLive=undefined; earlyUrls.clear(); removeDeepLinks?.(); ++mountGeneration; document.removeEventListener("visibilitychange",syncRendering); globalThis.removeEventListener("resize",syncWindowGeometry);globalThis.removeEventListener("blur",closeQuickMenu);host.removeEventListener("model-viewport-change",syncBubbleAnchor);host.removeEventListener("model-camera-change",syncBubbleAnchor); hostPosition.invalidate(); stopMovement(); cancelClick(); fees.cancel(); bubbleObserver.disconnect(); menuResize.disconnect();menuMutation.disconnect();quickMenu?.destroy();visitorToolbar?.destroy();void geometryInvoke("set_menu_interaction_region",{region:null});workBubble.clear(); connection?.stop(); animator?.disconnected(); slot.destroy(); interaction.update(undefined); void viewport.destroy(); }, {once:true});
+  globalThis.addEventListener("pagehide", () => { closing=true;stopForegroundWatch();presenter?.disconnect(); sources?.destroy(); environmentLighting.destroy(); samplingOverlay.destroy(); if(offlineTimer)clearTimeout(offlineTimer); connectLive=undefined; earlyUrls.clear(); removeDeepLinks?.(); ++mountGeneration; document.removeEventListener("visibilitychange",syncRendering); globalThis.removeEventListener("resize",syncWindowGeometry);globalThis.removeEventListener("blur",closeQuickMenu);host.removeEventListener("model-viewport-change",syncBubbleAnchor);host.removeEventListener("model-camera-change",syncBubbleAnchor); hostPosition.invalidate(); stopMovement(); cancelClick(); fees.cancel(); bubbleObserver.disconnect(); menuResize.disconnect();menuMutation.disconnect();quickMenu?.destroy();visitorToolbar?.destroy();agentBar?.destroy();void geometryInvoke("set_menu_interaction_region",{region:null});void geometryInvoke("set_agent_bar_interaction_region",{region:null});workBubble.clear(); connection?.stop(); animator?.disconnected(); slot.destroy(); interaction.update(undefined); void viewport.destroy(); }, {once:true});
   let settingsRevision = 0;
   let preparing = true;
   await listen<{modelId: string; adjustments: ModelAdjustments}>("model-adjustments-preview", async ({payload}) => {
@@ -688,7 +792,7 @@ export async function startPet(): Promise<void> {
   }
 
   const restorePosition = async (primary = false) => {
-    cancelClick(); quickMenu?.close(); visitorToolbar?.clear();
+    cancelClick(); quickMenu?.close(); visitorToolbar?.clear(); agentBar?.clear();
     await presenter?.release("user",false);
     await viewport.ready();
     await geometryTask(()=>invoke("restore_default_position",{modelRect:portraitWithToolbar(viewport.modelRect,visitorToolbar?.rect),primary}));
@@ -714,19 +818,43 @@ export async function startPet(): Promise<void> {
     syncRendering();
   });
   ui=await invoke<PetUiState>("get_pet_ui_state");pausedByTray=ui.paused;syncRendering();
-  const openActiveAgent = async () => {
-    if (latestSelection?.channel === "hub" && latestSelection.hubSourceId) {
-      await invoke("hub_focus_source", { sourceId: latestSelection.hubSourceId });
-      return;
-    }
-    if (connection && dshConnected) {
-      await openDisplayedDsh(
-        connection,
-        latestSnapshot?.session?.ref,
-        controlChannel === "dsh" ? presenter?.owner?.leaseId : undefined,
-      );
-    }
+  const focusAgentWithFallback = (target: AgentPresence | undefined) => {
+    if (!connected || !target) return;
+    const ref = target.sessionRef ?? latestSnapshot?.session?.ref;
+    sources?.markAgentRead(target.id);
+    const action =
+      target.id !== "dsh" && target.hubSourceId
+        ? invoke("hub_focus_source", { sourceId: target.hubSourceId })
+        : connection && dshConnected
+          ? openDisplayedDsh(
+              connection,
+              ref,
+              controlChannel === "dsh" ? presenter?.owner?.leaseId : undefined,
+            )
+          : Promise.resolve();
+    void action.catch(() => {
+      // Preserve the session's authored bubble while it owns presentation.
+      if (!presenter?.busy && settings.preferences.bubblesVisible !== false && !latestSnapshot?.inputRequest) {
+        const isHub = target.id !== "dsh";
+        const noticeText = isHub
+          ? format("暂时无法切换到 {agent}", { agent: target.name })
+          : ref
+            ? t("暂时无法打开 DSH 会话")
+            : t("暂时无法打开 DSH");
+        const distinctTitle =
+          !settings.preferences.privacyMode && target.sessionTitle && target.sessionTitle !== target.name
+            ? target.sessionTitle
+            : undefined;
+        renderPlainBubble(bubble, noticeText, "notice", distinctTitle, { id: target.id, name: target.name });
+        updateRegion();
+      }
+    });
   };
+  agentBar = new PetAgentBar(
+    anchor,
+    target => focusAgentWithFallback(target),
+    updateAgentBarRegion,
+  );
   quickMenu=await createPetQuickMenu(createQuickMenu,{
     readSettings:()=>settings,readUi:()=>ui,
     controlOwner:()=>presenter?.owner?settings.preferences.privacyMode?(latestSelection?.sourceName??"Agent"):presenter.owner.title:undefined,releaseControl:async()=>{await presenter?.release();},
@@ -735,8 +863,6 @@ export async function startPet(): Promise<void> {
     hide:async()=>{await presenter?.release();await invoke("set_pet_visible",{visible:false});},
     restorePosition:()=>restorePosition(),
     openSettings:async()=>{await presenter?.release();await invoke("open_settings");},
-    openDsh:openActiveAgent,
-    openLabel:()=>latestSelection?.channel==="hub"&&latestSelection.sourceName?format("切换到 {agent}",{agent:latestSelection.sourceName}):t("打开当前会话 / DSH"),
     selectModel:async modelId=>{await presenter?.release("model-changed");await invoke("select_model",{modelId});},
   });
   quickMenu.element.addEventListener("starlite-menu-change",syncMenuSurface);
@@ -747,10 +873,11 @@ export async function startPet(): Promise<void> {
     onSmaller:async()=>{await presenter?.release();await invoke("patch_preferences",{patch:{scale:steppedPetScale(settings.preferences.scale,-1)}});},
     onLarger:async()=>{await presenter?.release();await invoke("patch_preferences",{patch:{scale:steppedPetScale(settings.preferences.scale,1)}});},
     onBubbles:async()=>{await presenter?.release();await invoke("patch_preferences",{patch:{bubblesVisible:settings.preferences.bubblesVisible===false}});},
-    onHide:async()=>{await presenter?.release();visitorToolbar?.clear();await invoke("set_pet_visible",{visible:false});},
+    onHide:async()=>{await presenter?.release();visitorToolbar?.clear();agentBar?.clear();await invoke("set_pet_visible",{visible:false});},
     onReleaseControl:async()=>{await presenter?.release();},
   }),viewport.modelRect,updateMenuRegion);
   syncVisitorToolbar();
+  syncAgentBar();
   cancelClick=installPointerBehavior(host, {
     begin: async (x, y) => {
       // Authorize the visible silhouette before restoring a session's scale.
@@ -766,6 +893,7 @@ export async function startPet(): Promise<void> {
     },
   }, () => {if(presenter?.busy)return;void fees.show(); void animator?.click();}, (x, y) => interaction.hitTest(x, y), await loadModelDragGesture(), (x,y) => {
     visitorToolbar?.clear();
+    agentBar?.clear();
     const generation=++menuOpenGeneration;
     void viewport.ready().then(async()=>{
       // Native set_size acknowledges before WebView layout necessarily catches
@@ -776,22 +904,10 @@ export async function startPet(): Promise<void> {
       quickMenu?.open(x,y);
       // Finish placement in the same task as open, before the first paint.
       fitQuickMenu({x,y},position);
-      controller?.refreshInteractionMask?.();updateMenuRegion();
+      controller?.refreshInteractionMask?.();updateMenuRegion();updateAgentBarRegion();
     }).catch(()=>{});
   },()=>{
-    if(!connected)return;
-    const selection=latestSelection;
-    const ref=latestSnapshot?.session?.ref;
-    void openActiveAgent().catch(()=>{
-      // Preserve the session's authored bubble while it owns presentation.
-      if(!presenter?.busy&&settings.preferences.bubblesVisible!==false&&latestSnapshot?.session?.ref===ref&&!latestSnapshot?.inputRequest){
-        const isHub=selection?.channel==="hub"&&Boolean(selection.sourceName);
-        const noticeText=isHub?format("暂时无法切换到 {agent}",{agent:selection!.sourceName!}):ref?t("暂时无法打开 DSH 会话"):t("暂时无法打开 DSH");
-        const title=settings.preferences.privacyMode?(selection?.sourceName??"DSH"):latestSnapshot?.session?.title;
-        renderPlainBubble(bubble,noticeText,"notice",title);
-        updateRegion();
-      }
-    });
+    focusAgentWithFallback(sources?.preferredDoubleClickAgent());
   });
   await keepWindowVisible(window,viewport.modelRect,()=>restorePosition(true));
 }

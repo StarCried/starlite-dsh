@@ -20,6 +20,22 @@ const STATE_PRIORITY: Record<PetState, number> = {
   error: 6,
 };
 
+export type AgentUnreadKind = "none" | "completed" | "attention";
+
+export interface AgentPresence {
+  readonly id: string;
+  readonly name: string;
+  readonly state: PetState;
+  readonly sessionTitle?: string | undefined;
+  readonly sessionRef?: string | undefined;
+  readonly hubSourceId?: string | undefined;
+  readonly canFocus: boolean;
+  readonly unread: AgentUnreadKind;
+  readonly unreadAt: number;
+  readonly lastCompletedAt: number;
+  readonly lastActiveAt: number;
+}
+
 export interface HubStateEvent {
   readonly sourceId: string;
   readonly agent: string;
@@ -69,6 +85,15 @@ interface HubEntry {
   latchUntil?: number | undefined;
 }
 
+interface AgentMeta {
+  firstSeenOrder: number;
+  lastState: PetState;
+  unread: AgentUnreadKind;
+  unreadAt: number;
+  lastCompletedAt: number;
+  lastActiveAt: number;
+}
+
 export interface MultiSourceClock {
   now(): number;
   setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
@@ -78,7 +103,7 @@ export interface MultiSourceClock {
 const systemClock: MultiSourceClock = {
   now: () => Date.now(),
   setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-  clearTimeout: (timer) => clearTimeout(timer),
+  clearTimeout: timer => clearTimeout(timer),
 };
 
 const DSH_SOURCE: PetSource = {
@@ -87,17 +112,28 @@ const DSH_SOURCE: PetSource = {
   capabilities: { billing: true, questions: true, navigation: true, control: true },
 };
 
+function unreadKindForState(state: PetState): AgentUnreadKind {
+  if (state === "completed") return "completed";
+  if (state === "approval" || state === "error" || state === "blocked") return "attention";
+  return "none";
+}
+
 /**
  * Merges the optional native DSH SSE connection with any number of local Hub
- * Agent sources using the same priority rules as DSH's multi-session aggregator.
+ * Agent sources using the same priority rules as DSH's multi-session aggregator,
+ * while tracking per-Agent presence, unread completion/attention badges, and
+ * latest-completed double-click targeting.
  */
 export class MultiSourceAggregator {
   readonly #clock: MultiSourceClock;
   readonly #onChange: (selection: AggregatedSelection) => void;
   readonly #hub = new Map<string, HubEntry>();
+  readonly #agentMeta = new Map<string, AgentMeta>();
+  readonly #foregroundAgents = new Set<string>();
   #dshConnected = false;
   #dshSnapshot: PetSnapshot | undefined;
   #sequence = 0;
+  #seenCounter = 0;
   #latchTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -186,6 +222,89 @@ export class MultiSourceAggregator {
     return this.#emit();
   }
 
+  /**
+   * Updates which Agents currently own the OS foreground window. Any Agent in
+   * the foreground has its unread badge cleared immediately and suppresses new
+   * unread dots while focused.
+   */
+  syncForegroundAgents(agentIds: readonly string[]): boolean {
+    this.#foregroundAgents.clear();
+    let changed = false;
+    for (const id of agentIds) {
+      this.#foregroundAgents.add(id);
+      const meta = this.#agentMeta.get(id);
+      if (meta && meta.unread !== "none") {
+        meta.unread = "none";
+        meta.unreadAt = 0;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.#onChange(this.#select(this.#clock.now()));
+    }
+    return changed;
+  }
+
+  markAgentRead(agentId: string): boolean {
+    const meta = this.#agentMeta.get(agentId);
+    if (!meta || meta.unread === "none") return false;
+    meta.unread = "none";
+    meta.unreadAt = 0;
+    this.#onChange(this.#select(this.#clock.now()));
+    return true;
+  }
+
+  hasUnreadAgents(): boolean {
+    for (const meta of this.#agentMeta.values()) {
+      if (meta.unread !== "none") return true;
+    }
+    return false;
+  }
+
+  onlineAgents(): AgentPresence[] {
+    const now = this.#clock.now();
+    this.#reconcileAgentMeta(now);
+    return this.#buildAgentPresences(now);
+  }
+
+  /**
+   * Selects the target Agent when double-clicking the character:
+   * 1. Newest unread attention (`approval` / `error` / `blocked`)
+   * 2. Newest unread `completed`
+   * 3. Most recently completed online Agent (`lastCompletedAt`)
+   * 4. Currently displayed winner or most recently active online Agent
+   */
+  preferredDoubleClickAgent(): AgentPresence | undefined {
+    const online = this.onlineAgents();
+    if (!online.length) return undefined;
+
+    const unreadAttention = online
+      .filter(a => a.unread === "attention")
+      .sort((a, b) => b.unreadAt - a.unreadAt)[0];
+    if (unreadAttention) return unreadAttention;
+
+    const unreadCompleted = online
+      .filter(a => a.unread === "completed")
+      .sort((a, b) => b.unreadAt - a.unreadAt)[0];
+    if (unreadCompleted) return unreadCompleted;
+
+    const latestCompleted = online
+      .filter(a => a.lastCompletedAt > 0)
+      .sort((a, b) => b.lastCompletedAt - a.lastCompletedAt)[0];
+    if (latestCompleted) return latestCompleted;
+
+    const currentSelection = this.current();
+    if (currentSelection.channel === "dsh") {
+      const dsh = online.find(a => a.id === "dsh");
+      if (dsh) return dsh;
+    } else if (currentSelection.channel === "hub" && currentSelection.hubSourceId) {
+      const matched = online.find(a => a.hubSourceId === currentSelection.hubSourceId);
+      if (matched) return matched;
+    }
+
+    return [...online].sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0];
+  }
+
   current(): AggregatedSelection {
     return this.#select(this.#clock.now());
   }
@@ -196,14 +315,190 @@ export class MultiSourceAggregator {
       this.#latchTimer = undefined;
     }
     this.#hub.clear();
+    this.#agentMeta.clear();
+    this.#foregroundAgents.clear();
     this.#dshConnected = false;
     this.#dshSnapshot = undefined;
   }
 
   #emit(): AggregatedSelection {
-    const selection = this.#select(this.#clock.now());
+    const now = this.#clock.now();
+    this.#reconcileAgentMeta(now);
+    const selection = this.#select(now);
     this.#onChange(selection);
     return selection;
+  }
+
+  #collectOnlineAgentSnapshots(now: number): Map<
+    string,
+    {
+      id: string;
+      name: string;
+      state: PetState;
+      sessionTitle?: string | undefined;
+      sessionRef?: string | undefined;
+      hubSourceId?: string | undefined;
+      canFocus: boolean;
+      emittedAt: number;
+    }
+  > {
+    const grouped = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        state: PetState;
+        sessionTitle?: string | undefined;
+        sessionRef?: string | undefined;
+        hubSourceId?: string | undefined;
+        canFocus: boolean;
+        emittedAt: number;
+      }
+    >();
+
+    if (this.#dshConnected) {
+      const snap = this.#dshSnapshot;
+      grouped.set("dsh", {
+        id: "dsh",
+        name: snap?.source?.name ?? "DSH",
+        state: snap?.state ?? "idle",
+        sessionTitle: snap?.session?.title,
+        sessionRef: snap?.session?.ref,
+        canFocus: true,
+        emittedAt: snap?.emittedAt ?? now,
+      });
+    }
+
+    for (const entry of this.#hub.values()) {
+      const expiredLatch = entry.latchUntil !== undefined && entry.latchUntil <= now;
+      const state: PetState = expiredLatch ? "idle" : entry.state;
+      const prev = grouped.get(entry.agent);
+      if (!prev) {
+        grouped.set(entry.agent, {
+          id: entry.agent,
+          name: entry.name,
+          state,
+          sessionTitle: entry.sessionTitle,
+          hubSourceId: entry.sourceId,
+          canFocus: entry.canFocus,
+          emittedAt: entry.emittedAt,
+        });
+        continue;
+      }
+      const outranks =
+        STATE_PRIORITY[state] > STATE_PRIORITY[prev.state] ||
+        (STATE_PRIORITY[state] === STATE_PRIORITY[prev.state] && entry.emittedAt >= prev.emittedAt);
+      const bestFocusSourceId =
+        outranks && entry.canFocus
+          ? entry.sourceId
+          : prev.canFocus
+            ? prev.hubSourceId
+            : entry.canFocus
+              ? entry.sourceId
+              : outranks
+                ? entry.sourceId
+                : prev.hubSourceId;
+      if (outranks) {
+        grouped.set(entry.agent, {
+          id: entry.agent,
+          name: entry.name,
+          state,
+          sessionTitle: entry.sessionTitle ?? prev.sessionTitle,
+          hubSourceId: bestFocusSourceId,
+          canFocus: prev.canFocus || entry.canFocus,
+          emittedAt: entry.emittedAt,
+        });
+      } else {
+        grouped.set(entry.agent, {
+          ...prev,
+          sessionTitle: prev.sessionTitle ?? entry.sessionTitle,
+          hubSourceId: bestFocusSourceId,
+          canFocus: prev.canFocus || entry.canFocus,
+        });
+      }
+    }
+
+    return grouped;
+  }
+
+  #reconcileAgentMeta(now: number): void {
+    const online = this.#collectOnlineAgentSnapshots(now);
+    for (const existingId of this.#agentMeta.keys()) {
+      if (!online.has(existingId)) {
+        this.#agentMeta.delete(existingId);
+      }
+    }
+    for (const [id, info] of online) {
+      const isForeground = this.#foregroundAgents.has(id);
+      let meta = this.#agentMeta.get(id);
+      if (!meta) {
+        const initialUnread = isForeground ? "none" : unreadKindForState(info.state);
+        meta = {
+          firstSeenOrder: ++this.#seenCounter,
+          lastState: info.state,
+          unread: initialUnread,
+          unreadAt: initialUnread === "none" ? 0 : now,
+          lastCompletedAt: info.state === "completed" ? now : 0,
+          lastActiveAt: now,
+        };
+        this.#agentMeta.set(id, meta);
+        continue;
+      }
+
+      if (isForeground && meta.unread !== "none") {
+        meta.unread = "none";
+        meta.unreadAt = 0;
+      }
+
+      if (info.state !== meta.lastState) {
+        if (info.state !== "idle") {
+          meta.lastActiveAt = now;
+        }
+        if (info.state === "thinking" || info.state === "working") {
+          meta.unread = "none";
+          meta.unreadAt = 0;
+        } else if (info.state === "completed") {
+          meta.lastCompletedAt = now;
+          if (!isForeground) {
+            meta.unread = "completed";
+            meta.unreadAt = now;
+          }
+        } else {
+          const attention = unreadKindForState(info.state);
+          if (attention === "attention" && !isForeground) {
+            meta.unread = "attention";
+            meta.unreadAt = now;
+          }
+        }
+        meta.lastState = info.state;
+      }
+    }
+  }
+
+  #buildAgentPresences(now: number): AgentPresence[] {
+    const online = this.#collectOnlineAgentSnapshots(now);
+    const items: Array<{ order: number; presence: AgentPresence }> = [];
+    for (const [id, info] of online) {
+      const meta = this.#agentMeta.get(id);
+      items.push({
+        order: meta?.firstSeenOrder ?? 0,
+        presence: {
+          id,
+          name: info.name,
+          state: info.state,
+          sessionTitle: info.sessionTitle,
+          sessionRef: info.sessionRef,
+          hubSourceId: info.hubSourceId,
+          canFocus: info.canFocus,
+          unread: meta?.unread ?? "none",
+          unreadAt: meta?.unreadAt ?? 0,
+          lastCompletedAt: meta?.lastCompletedAt ?? 0,
+          lastActiveAt: meta?.lastActiveAt ?? now,
+        },
+      });
+    }
+    items.sort((a, b) => a.order - b.order);
+    return items.map(item => item.presence);
   }
 
   #scheduleLatch(): void {

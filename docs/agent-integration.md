@@ -7,11 +7,26 @@ StarLite 桌宠内置了轻量本机 Loopback Hub，可与 **DSH**、**Codex**�
 - **空闲零资源占用**：任意已接入的 Agent 启动时自动按需唤起桌宠；所有 Agent 全部退出后，桌宠自动终止进程并清理运行态文件，平时 0 内存 / 0 CPU / 0 GPU 占用。
 - **多 Agent 并行调度**：多个 Agent 同时工作时，按统一优先级自动切换展示（`出错 > 等待确认 > 受阻 > 工作中 > 思考中 > 已完成 > 待机`），双击角色或右键菜单可快速切回当前活跃的 Agent 窗口。
 - **DSH 完整保留**：DSH 的余额查询、气泡内选择题回答与会话跳转完全保留；非 DSH 来源自动优雅降级，不误触发余额查询。
-- **克制边界与隐私**：不内置 LLM 推理、不保存人格或聊天记录、不读取或拦截工具权限审批。Hook 仅上报抽象工作状态、安全工具名和工作区目录名，绝不发送提示词、工具参数或完整文件路径。
+- **克制边界与隐私**：不内置 LLM 推理、不保存人格或聊天记录、不读取或拦截工具权限审批。Hook 仅上报抽象工作状态、工具名、工作区目录名或本机 Codex 会话标题，绝不发送提示词、工具参数或完整文件路径。
 
 ## 快速生成配置片段
 
-构建 `agent-bridge` 后，可直接生成带本机绝对路径的配置与可复制提示词：
+在 Windows 11 x64 上安装 Node.js 24 和 WebView2，然后在 PowerShell 运行：
+
+```powershell
+npm install -g dsh-starlite
+starlite-bridge snippet codex
+```
+
+Antigravity 用户将末尾的 `codex` 换成 `antigravity`。将输出中的 Prompt 发给对应 Agent，或按输出合并配置。Codex 用户还需在 `/hooks` 中审核钩子。重新启动 Agent 后，首次连接会准备 Windows 桌宠，并从 GitHub 获取默认微光，适用[模型专属许可](https://github.com/StarCried/starlite/blob/main/docs/weiguang-license.md)。
+
+如果已经安装 DSH 插件，也可以直接在 DSH profile 目录运行：
+
+```powershell
+node node_modules/dsh-starlite/dist/bridge.js snippet codex
+```
+
+将 `codex` 改为 `antigravity` 可生成对应配置。输出包含本机路径。源码开发时可以从仓库运行：
 
 ```powershell
 pnpm --dir packages/agent-bridge build

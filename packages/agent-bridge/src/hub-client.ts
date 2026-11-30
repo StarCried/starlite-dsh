@@ -27,6 +27,7 @@ export type HubControlCommandInput =
     : never;
 
 export interface HubClientOptions {
+  readonly prepareExecutable?: () => Promise<string>;
   readonly hubFile?: string;
   readonly executable?: string;
   readonly fetch?: typeof fetch;
@@ -127,7 +128,9 @@ export class StarLiteHubClient {
     if (live) return live;
     if (!options.autoLaunch) return undefined;
 
-    const executable = await this.resolveExecutable();
+    const executable = this.#options.prepareExecutable
+      ? await this.#options.prepareExecutable()
+      : await this.resolveExecutable();
     if (!executable) return undefined;
     try {
       if (this.#options.spawnDesktop) {

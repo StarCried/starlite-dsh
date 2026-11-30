@@ -46,10 +46,7 @@ export function companionEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessE
 }
 
 /** Start the embedded Windows companion; no installer, registry lookup or elevation. */
-export async function launchWindowsPet(connection: PetConnection, options: LaunchOptions = {}): Promise<void> {
-  const url = buildConnectionUrl(connection);
-  const host = options.host ?? detectCompanionHost();
-  if (!host) throw new Error("StarLite requires a Windows x64 or WSL2 x64 DSH Host");
+export async function prepareWindowsExecutable(host: WindowsCompanionHost, options: LaunchOptions = {}): Promise<string> {
   const paths = host === "windows" ? win32 : posix;
   options.signal?.throwIfAborted();
   let executable = "";
@@ -90,6 +87,15 @@ export async function launchWindowsPet(connection: PetConnection, options: Launc
   }
   options.signal?.throwIfAborted();
 
+  return executable;
+}
+
+export async function launchWindowsPet(connection: PetConnection, options: LaunchOptions = {}): Promise<void> {
+  const url = buildConnectionUrl(connection);
+  const host = options.host ?? detectCompanionHost();
+  if (!host) throw new Error("StarLite requires a Windows x64 or WSL2 x64 DSH Host");
+  const executable = await prepareWindowsExecutable(host, options);
+  options.signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(executable, [url], {
       // Windows' non-detached child job ends with the Host; the pet must retain

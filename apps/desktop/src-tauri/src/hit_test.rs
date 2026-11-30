@@ -162,13 +162,15 @@ impl HitTestState {
     }
 
     fn controls_contain(&self, x: f64, y: f64, width: u32, height: u32) -> bool {
-        [&self.bubble, &self.menu, &self.agent_bar].iter().any(|region| {
-            region.lock().is_ok_and(|region| {
-                region
-                    .as_ref()
-                    .is_some_and(|r| r.contains(x, y, width, height))
+        [&self.bubble, &self.menu, &self.agent_bar]
+            .iter()
+            .any(|region| {
+                region.lock().is_ok_and(|region| {
+                    region
+                        .as_ref()
+                        .is_some_and(|r| r.contains(x, y, width, height))
+                })
             })
-        })
     }
 }
 

@@ -1,4 +1,6 @@
 import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
+import { detectCompanionHost, prepareWindowsExecutable } from "../../dsh-plugin/src/launcher.js";
 import { StarLiteHubClient } from "./hub-client.js";
 import { runHookCommand } from "./hook.js";
 import { runMcpStdio } from "./mcp.js";
@@ -14,7 +16,13 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const subcommand = args[0];
   const flags = parseFlags(args.slice(1));
+  const host = detectCompanionHost();
+  const bundled = host && existsSync(new URL("../assets/windows-x64/manifest.json", import.meta.url));
+  const prepareExecutable = bundled && !flags.exe && !process.env.STARLITE_EXE
+    ? () => prepareWindowsExecutable(host)
+    : undefined;
   const client = new StarLiteHubClient({
+    ...(prepareExecutable ? { prepareExecutable } : {}),
     ...(flags.hubFile ? { hubFile: flags.hubFile } : {}),
     ...(flags.exe ? { executable: flags.exe } : {}),
   });
@@ -93,7 +101,7 @@ async function main(): Promise<void> {
           hubReachable: Boolean(live),
           hubPort: live?.port ?? null,
           hubFileResolved: Boolean(hubFile),
-          desktopExecutableFound: Boolean(executable),
+          desktopExecutableFound: Boolean(executable || prepareExecutable),
         },
         null,
         2,

@@ -23,6 +23,8 @@ Use your actual profile in place of `web`. No separate desktop installer, archiv
 
 Using Weiguang means accepting its [separate license](https://github.com/StarCried/starlite-dsh/blob/main/docs/weiguang-license.en.md). Otherwise select **Hide model**. Each model has a View license entry. This version supports VRM only.
 
+For Codex or Antigravity on Windows, run `npm install -g dsh-starlite`, then `starlite-bridge snippet codex` or `starlite-bridge snippet antigravity`. Follow the printed setup prompt. The bridge prepares the companion and selected example at first use. An existing DSH installation can reuse its copy. [Local agent setup](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.md)
+
 ## Ask an Agent
 
 ```text

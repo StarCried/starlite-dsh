@@ -23,6 +23,8 @@ Replace `web` with your profile. This is the only plugin you need. It prepares t
 
 Using Weiguang means accepting its [separate license](docs/weiguang-license.en.md). Otherwise choose **Hide model** in settings. Each model has its own **View license** entry. This version enables VRM only; Inochi2D import/display is disabled.
 
+For Codex or Antigravity on Windows, run `npm install -g dsh-starlite`, then `starlite-bridge snippet codex` or `starlite-bridge snippet antigravity`. Follow the printed setup prompt. The bridge prepares the companion and selected example at first use. An existing DSH installation can reuse its copy. [Local agent setup](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.md)
+
 ## Ask an Agent
 
 Give an Agent with local computer access this prompt:

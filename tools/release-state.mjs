@@ -4,7 +4,7 @@ import { basename, resolve, win32 } from "node:path";
 
 export const REPOSITORY = "StarCried/starlite-dsh";
 export const PACKAGE = "dsh-starlite";
-export const VERSION_FILES = ["package.json", "apps/desktop/package.json", "packages/protocol/package.json", "tools/mock-source/package.json", "apps/desktop/src-tauri/tauri.conf.json"];
+export const VERSION_FILES = ["package.json", "apps/desktop/package.json", "packages/protocol/package.json", "packages/agent-bridge/package.json", "tools/mock-source/package.json", "apps/desktop/src-tauri/tauri.conf.json"];
 export const CURRENT_DOCS = ["README.md", "README.en.md", "packages/dsh-plugin/README.md", "packages/dsh-plugin/README.en.md", "docs/user-guide.md", "docs/user-guide.en.md"];
 export const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 export const integrity = bytes => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;

@@ -27,6 +27,8 @@ dsh --profile web
 
 **使用微光即表示同意其独立许可；不同意请在模型列表选择「不显示模型」。** 每个模型都可查看自己的许可。DSH 仅启用 VRM，不提供 Inochi2D 导入和显示。
 
+只用 Codex 或 Antigravity 也可以安装。在 Windows 终端运行 `npm install -g dsh-starlite`，再运行 `starlite-bridge snippet codex` 或 `starlite-bridge snippet antigravity`，按输出接入。已有 DSH 插件可直接复用。参阅[本机 Agent 接入指南](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.md)。
+
 ## 让 Agent 帮你
 
 把下面这段发给能操作本机的 Agent，它会按[安装指南](docs/user-guide.md)识别环境并完成安装：

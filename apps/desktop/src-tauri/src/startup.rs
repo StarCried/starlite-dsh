@@ -44,7 +44,10 @@ impl InitialConnection {
     }
 
     pub fn first_url(&self) -> Option<String> {
-        self.first_url.lock().ok().and_then(|current| current.clone())
+        self.first_url
+            .lock()
+            .ok()
+            .and_then(|current| current.clone())
     }
 
     pub fn launch_mode(&self) -> &'static str {

@@ -20,7 +20,7 @@ export async function checkPluginPackage(root, { allowLocalTest = true } = {}) {
   }).trim().split(/\r?\n/u).sort();
   const expected = [
     "package/LICENSE", "package/README.md", "package/README.en.md", "package/cordis.patch.yml",
-    "package/dist/client.js", "package/dist/index.js", "package/dist/index.js.map", "package/package.json",
+    "package/dist/bridge.js", "package/dist/client.js", "package/dist/index.js", "package/dist/index.js.map", "package/package.json",
     ...DESKTOP_ASSET_FILES.map(name => `package/assets/windows-x64/${name}`),
   ].sort();
   if (JSON.stringify(entries) !== JSON.stringify(expected)) {

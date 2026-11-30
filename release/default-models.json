@@ -3,9 +3,9 @@
   "defaultModels": [
     {
       "title": "微光v3.0",
-      "url": "https://github.com/StarCried/starlite/releases/download/weiguang-v3.0.0-starlite.2/Weiguang-StarLite.vrm",
-      "sha256": "b03db20c2d1ab4b96e99601aee1ffa71711c7f8516471a366fb0a794eca26c29",
-      "bytes": 10900544,
+      "url": "https://github.com/StarCried/starlite/releases/download/weiguang-v3.0.0-starlite.3/Weiguang-StarLite.vrm",
+      "sha256": "839f30d5523796c3837ab12526bbf70e092aeb6a22f1690b6f9c0a2ba730309e",
+      "bytes": 10948304,
       "id": "weiguang-default",
       "license": {
         "title": "微光 v3.0",

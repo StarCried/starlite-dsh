@@ -561,7 +561,12 @@ impl HubServer {
         release_owner_inner(&mut inner, reason)
     }
 
-    fn handle_request(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Option<Value>) {
+    fn handle_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Option<Value>) {
         match (method, path) {
             ("GET", "/v1/health") => (204, None),
             ("POST", "/v1/source/register") => match self.handle_register(body) {
@@ -763,7 +768,8 @@ impl HubServer {
         let (persistent, can_focus, activity_frame) = {
             let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
             let existing = inner.sources.get(&source_id);
-            let persistent = persistent_opt.unwrap_or_else(|| existing.is_some_and(|s| s.persistent));
+            let persistent =
+                persistent_opt.unwrap_or_else(|| existing.is_some_and(|s| s.persistent));
             let merged_pid = pid.or_else(|| existing.and_then(|s| s.pid));
             let merged_window_pid = window_pid.or_else(|| existing.and_then(|s| s.window_pid));
             let merged_hints = match existing {
@@ -808,7 +814,11 @@ impl HubServer {
             } else {
                 None
             };
-            (persistent, merged_window_pid.or(merged_pid).is_some(), activity_frame)
+            (
+                persistent,
+                merged_window_pid.or(merged_pid).is_some(),
+                activity_frame,
+            )
         };
 
         if let Some(frame) = activity_frame {
@@ -929,7 +939,9 @@ impl HubServer {
                     }
                     if is_renew {
                         match &inner.owner {
-                            None => return Ok(json!(control_result("rejected", Some("not-owner")))),
+                            None => {
+                                return Ok(json!(control_result("rejected", Some("not-owner"))))
+                            }
                             Some(owner) if owner.source_id != source_id => {
                                 return Ok(json!(control_result("rejected", Some("busy"))));
                             }
@@ -982,7 +994,8 @@ impl HubServer {
                 };
                 let (lease_id, command_id, frame, rx) = prepared;
                 self.emitter.emit_json("hub-control-frame", frame);
-                let outcome = self.await_command(&lease_id, &command_id, "acquire", rx, ACK_START_TIMEOUT);
+                let outcome =
+                    self.await_command(&lease_id, &command_id, "acquire", rx, ACK_START_TIMEOUT);
                 if outcome.status == "rejected" {
                     let frames = {
                         let Ok(mut inner) = self.inner.lock() else {
@@ -1027,10 +1040,16 @@ impl HubServer {
                             .and_then(|d| d.model.as_ref())
                             .and_then(|m| m.animations.iter().find(|a| &a.name == anim_name))
                         else {
-                            return Ok(json!(control_result("rejected", Some("unknown-animation"))));
+                            return Ok(json!(control_result(
+                                "rejected",
+                                Some("unknown-animation")
+                            )));
                         };
                         if anim.duration_ms > 30_000.0 {
-                            return Ok(json!(control_result("rejected", Some("animation-too-long"))));
+                            return Ok(json!(control_result(
+                                "rejected",
+                                Some("animation-too-long")
+                            )));
                         }
                         anim.duration_ms as u64
                     } else {
@@ -1076,15 +1095,23 @@ impl HubServer {
                     );
                     let text_ms = duration_ms.unwrap_or(if text.is_some() { 6_000 } else { 0 });
                     let total_ms = anim_duration_ms.max(text_ms).saturating_add(5_000);
-                    let total_timeout =
-                        Duration::from_millis(total_ms).clamp(ACK_START_TIMEOUT, MAX_COMMAND_TIMEOUT);
-                    (cancel_frames, lease_id, command_id, frame, rx, total_timeout)
+                    let total_timeout = Duration::from_millis(total_ms)
+                        .clamp(ACK_START_TIMEOUT, MAX_COMMAND_TIMEOUT);
+                    (
+                        cancel_frames,
+                        lease_id,
+                        command_id,
+                        frame,
+                        rx,
+                        total_timeout,
+                    )
                 };
                 for cancel_frame in cancel_frames {
                     self.emitter.emit_json("hub-control-frame", cancel_frame);
                 }
                 self.emitter.emit_json("hub-control-frame", frame);
-                let outcome = self.await_command(&lease_id, &command_id, "perform", rx, total_timeout);
+                let outcome =
+                    self.await_command(&lease_id, &command_id, "perform", rx, total_timeout);
                 Ok(json!(outcome))
             }
             "stage" => {
@@ -1119,7 +1146,8 @@ impl HubServer {
                     (lease_id, command_id, frame, rx)
                 };
                 self.emitter.emit_json("hub-control-frame", frame);
-                let outcome = self.await_command(&lease_id, &command_id, "stage", rx, ACK_START_TIMEOUT);
+                let outcome =
+                    self.await_command(&lease_id, &command_id, "stage", rx, ACK_START_TIMEOUT);
                 Ok(json!(outcome))
             }
             _ => Err("invalid control action".into()),
@@ -1218,11 +1246,11 @@ impl HubServer {
                     ));
                 }
             }
-            if inner
-                .owner
-                .as_ref()
-                .is_some_and(|owner| now.saturating_duration_since(owner.last_activity).as_millis() >= CONTROL_LEASE_MS as u128)
-            {
+            if inner.owner.as_ref().is_some_and(|owner| {
+                now.saturating_duration_since(owner.last_activity)
+                    .as_millis()
+                    >= CONTROL_LEASE_MS as u128
+            }) {
                 frames.extend(release_owner_inner(&mut inner, "expired"));
             }
             (expired_ids, frames)
@@ -1349,9 +1377,7 @@ fn handle_connection(stream: TcpStream, server: &HubServer) {
         }
     }
 
-    if !matches!(method, "GET" | "POST")
-        || !authorized(auth_header.as_deref(), &server.token)
-    {
+    if !matches!(method, "GET" | "POST") || !authorized(auth_header.as_deref(), &server.token) {
         let _ = write_http_response(&stream, 401, None);
         return;
     }
@@ -1503,8 +1529,9 @@ fn write_descriptor(path: &Path, descriptor: &HubRuntimeDescriptor) -> Result<()
         std::fs::create_dir_all(parent).map_err(|_| "failed to create hub directory")?;
     }
     let bytes = serde_json::to_vec(descriptor).map_err(|_| "failed to encode hub descriptor")?;
-    let mut file =
-        AtomicWriteFile::options().open(path).map_err(|_| "failed to open hub descriptor")?;
+    let mut file = AtomicWriteFile::options()
+        .open(path)
+        .map_err(|_| "failed to open hub descriptor")?;
     file.write_all(&bytes)
         .map_err(|_| "failed to write hub descriptor")?;
     file.commit()
@@ -1548,7 +1575,10 @@ fn build_control_frame(inner: &mut HubInner, kind: &str, extra: Value) -> Value 
     map.insert("controlVersion".into(), json!(1));
     map.insert("sequence".into(), json!(inner.sequence));
     map.insert("leaseId".into(), Value::String(lease_id));
-    map.insert("commandId".into(), Value::String(Uuid::new_v4().to_string()));
+    map.insert(
+        "commandId".into(),
+        Value::String(Uuid::new_v4().to_string()),
+    );
     map.insert("leaseMs".into(), json!(CONTROL_LEASE_MS));
     map.insert("kind".into(), Value::String(kind.into()));
     if let Value::Object(extra_map) = extra {
@@ -1569,9 +1599,10 @@ fn interrupt_pending_kind(inner: &mut HubInner, kind: &str) -> Vec<Value> {
     let mut frames = Vec::new();
     for id in ids {
         if let Some(pending) = inner.pending.remove(&id) {
-            let _ = pending
-                .tx
-                .send(AckEvent::Done(control_result("interrupted", Some("superseded"))));
+            let _ = pending.tx.send(AckEvent::Done(control_result(
+                "interrupted",
+                Some("superseded"),
+            )));
             frames.push(build_control_frame(
                 inner,
                 "cancel",
@@ -1731,10 +1762,7 @@ fn parse_uuid_field(row: &serde_json::Map<String, Value>, key: &str) -> Result<S
 }
 
 fn parse_slug_field(row: &serde_json::Map<String, Value>, key: &str) -> Result<String, String> {
-    let value = row
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or("missing slug")?;
+    let value = row.get(key).and_then(Value::as_str).ok_or("missing slug")?;
     if value.is_empty()
         || value.len() > 32
         || !value.as_bytes()[0].is_ascii_lowercase() && !value.as_bytes()[0].is_ascii_digit()
@@ -1793,9 +1821,7 @@ fn sanitize_single_line(raw: &str, max_chars: usize) -> Option<String> {
     let cleaned: String = raw
         .chars()
         .map(|c| {
-            if c.is_control()
-                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
+            if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
                 ' '
             } else {
                 c
@@ -1972,7 +1998,10 @@ fn is_agent_integrated(agent: &str) -> bool {
                     }
                 }
             }
-            home.join(".dsh").join("plugins").join("dsh-starlite").exists()
+            home.join(".dsh")
+                .join("plugins")
+                .join("dsh-starlite")
+                .exists()
         }
         "codex" => {
             let codex_home = std::env::var_os("CODEX_HOME")
@@ -2127,7 +2156,10 @@ fn focus_agent_window(hints: &ProcessFocusHints, agent: &str) -> Result<(), Stri
     }
 
     unsafe {
-        EnumWindows(Some(enum_proc), &mut windows as *mut Vec<(u32, HWND)> as LPARAM);
+        EnumWindows(
+            Some(enum_proc),
+            &mut windows as *mut Vec<(u32, HWND)> as LPARAM,
+        );
     }
 
     // Pass 1: exact ancestor process chain (closest ancestor wins).
@@ -2161,9 +2193,9 @@ fn focus_agent_window(hints: &ProcessFocusHints, agent: &str) -> Result<(), Stri
                             && is_codex_process_path(*w_pid)
                     })
                     .or_else(|| {
-                        windows
-                            .iter()
-                            .find(|(w_pid, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
+                        windows.iter().find(|(w_pid, _)| {
+                            table.get(w_pid).is_some_and(|(_, name)| name == exe)
+                        })
                     })
                     .copied()
             } else {
@@ -2264,19 +2296,13 @@ pub fn hub_desktop_agents(app: AppHandle) -> Vec<DesktopAgentPresence> {
 
 #[tauri::command]
 pub fn hub_focus_source(app: AppHandle, source_id: String) -> Result<(), String> {
-    let server = app
-        .state::<HubState>()
-        .current()
-        .ok_or("hub unavailable")?;
+    let server = app.state::<HubState>().current().ok_or("hub unavailable")?;
     server.focus_source(&source_id)
 }
 
 #[tauri::command]
 pub fn hub_focus_agent(app: AppHandle, agent: String) -> Result<(), String> {
-    let server = app
-        .state::<HubState>()
-        .current()
-        .ok_or("hub unavailable")?;
+    let server = app.state::<HubState>().current().ok_or("hub unavailable")?;
     server.focus_agent(&agent)
 }
 
@@ -2464,7 +2490,10 @@ fn png_file_to_data_url(path: &Path) -> Option<String> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
-    Some(format!("data:image/png;base64,{}", standard_base64_encode(&bytes)))
+    Some(format!(
+        "data:image/png;base64,{}",
+        standard_base64_encode(&bytes)
+    ))
 }
 
 #[cfg(windows)]
@@ -2503,7 +2532,7 @@ fn resolve_single_agent_icon(
             continue;
         }
         for &pid in &hints.ancestor_pids {
-            if let Some( (_, exe_name) ) = table.get(&pid) {
+            if let Some((_, exe_name)) = table.get(&pid) {
                 if !NON_GUI_HELPER_EXES.contains(&exe_name.as_str()) {
                     if let Some(path) = query_process_image_path(pid) {
                         if !candidate_exes.contains(&path) {
@@ -2543,14 +2572,19 @@ fn resolve_single_agent_icon(
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         let programs = PathBuf::from(&local_app_data).join("Programs");
         if agent == "dsh" {
-            let dsh_png = programs.join("DeepSeek Harness").join("resources").join("icon.png");
+            let dsh_png = programs
+                .join("DeepSeek Harness")
+                .join("resources")
+                .join("icon.png");
             if let Some(url) = png_file_to_data_url(&dsh_png) {
                 return Some(AgentIconAsset {
                     dark_url: url.clone(),
                     light_url: url,
                 });
             }
-            let dsh_exe = programs.join("DeepSeek Harness").join("DeepSeek Harness.exe");
+            let dsh_exe = programs
+                .join("DeepSeek Harness")
+                .join("DeepSeek Harness.exe");
             if dsh_exe.is_file() {
                 candidate_exes.push(dsh_exe);
             }
@@ -2624,7 +2658,9 @@ fn query_process_image_path(pid: u32) -> Option<PathBuf> {
         if ok == 0 || size == 0 {
             return None;
         }
-        Some(PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buf[..size as usize],
+        )))
     }
 }
 
@@ -2815,7 +2851,10 @@ mod tests {
         assert_eq!(disk.token, server.token);
         assert_eq!(disk.token.len(), 43);
 
-        assert_eq!(http_request(server.port, "GET", "/v1/health", None, None).0, 401);
+        assert_eq!(
+            http_request(server.port, "GET", "/v1/health", None, None).0,
+            401
+        );
         assert_eq!(
             http_request(server.port, "GET", "/v1/health", Some("wrong"), None).0,
             401

@@ -38,6 +38,9 @@ jobs:
       - name: Verify isolated installer lifecycle
         shell: pwsh
         run: ./tools/test-installer.ps1 -BuildRoot "$env:RUNNER_TEMP/starlite-release/checkout"
+      - name: Verify standalone Agent installation without DSH
+        shell: pwsh
+        run: ./tools/test-agent-install.ps1 -ReleaseDirectory "$env:RUNNER_TEMP/starlite-release"
       - uses: actions/upload-artifact@v7
         with:
           name: prepared-release

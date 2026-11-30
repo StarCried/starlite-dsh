@@ -13,6 +13,7 @@
   "homepage": "https://github.com/StarCried/starlite-dsh#readme",
   "bugs": "https://github.com/StarCried/starlite-dsh/issues",
   "main": "./dist/index.js",
+  "bin": { "starlite-bridge": "./dist/bridge.js" },
   "exports": {
     ".": "./dist/index.js",
     "./client": "./dist/client.js"

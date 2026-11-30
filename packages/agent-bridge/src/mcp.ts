@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import {
   parseControlPerform,
@@ -9,7 +10,7 @@ import { CodexTitleIndex } from "./codex-titles.js";
 import { codexActivityEvents, defaultAgentDisplayName, normalizeHookEvent } from "./hook.js";
 import type { StarLiteHubClient } from "./hub-client.js";
 
-const SERVER_VERSION = "0.2.0";
+const SERVER_VERSION: string = createRequire(import.meta.url)("../package.json").version;
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2024-11-05"]);
 

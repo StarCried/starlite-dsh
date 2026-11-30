@@ -1,0 +1,208 @@
+import { fileURLToPath } from "node:url";
+import { StarLiteHubClient } from "./hub-client.js";
+import { runHookCommand } from "./hook.js";
+import { runMcpStdio } from "./mcp.js";
+import {
+  agentSetupPrompt,
+  antigravityHooksConfig,
+  antigravityMcpConfig,
+  codexConfigTomlSnippet,
+  codexHooksConfig,
+} from "./snippets.js";
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const subcommand = args[0];
+  const flags = parseFlags(args.slice(1));
+  const client = new StarLiteHubClient({
+    ...(flags.hubFile ? { hubFile: flags.hubFile } : {}),
+    ...(flags.exe ? { executable: flags.exe } : {}),
+  });
+
+  if (subcommand === "mcp") {
+    await runMcpStdio(client, {
+      agent: flags.agent ?? "agent",
+      ...(flags.name ? { name: flags.name } : {}),
+      ...(flags.title ? { sessionTitle: flags.title } : {}),
+      autoLaunch: flags.noLaunch !== true,
+    });
+    return;
+  }
+
+  if (subcommand === "hook") {
+    const rawStdin = await readBoundedStdin(32_768);
+    let payload: unknown;
+    if (rawStdin.trim()) {
+      try {
+        payload = JSON.parse(rawStdin);
+      } catch {
+        payload = undefined;
+      }
+    }
+    await runHookCommand(
+      client,
+      {
+        agent: flags.agent ?? "agent",
+        ...(flags.name ? { name: flags.name } : {}),
+        ...(flags.event ? { event: flags.event } : {}),
+        ...(flags.state ? { state: flags.state } : {}),
+        ...(flags.activity ? { activity: flags.activity } : {}),
+        ...(flags.tool ? { tool: flags.tool } : {}),
+        ...(flags.title ? { title: flags.title } : {}),
+        ...(flags.noLaunch ? { autoLaunch: false } : {}),
+      },
+      payload,
+    );
+    // Always output an empty JSON object and exit 0 so host hooks remain fail-open.
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  if (subcommand === "snippet") {
+    const target = args[1];
+    const cliPath = fileURLToPath(import.meta.url);
+    const options = {
+      cliPath,
+      nodePath: process.execPath,
+      ...(flags.exe ? { executablePath: flags.exe } : {}),
+    };
+    if (target === "antigravity") {
+      process.stdout.write(
+        `=== mcp_config.json ===\n${JSON.stringify(antigravityMcpConfig(options), null, 2)}\n\n=== hooks.json ===\n${JSON.stringify(antigravityHooksConfig(options), null, 2)}\n\n=== Prompt ===\n${agentSetupPrompt("antigravity", options)}\n`,
+      );
+      return;
+    }
+    if (target === "codex") {
+      process.stdout.write(
+        `=== config.toml ===\n${codexConfigTomlSnippet(options)}\n\n=== hooks.json ===\n${JSON.stringify(codexHooksConfig(), null, 2)}\n\n=== Prompt ===\n${agentSetupPrompt("codex", options)}\n`,
+      );
+      return;
+    }
+    process.stderr.write("Usage: starlite-bridge snippet <antigravity|codex> [--exe <path>]\n");
+    process.exitCode = 1;
+    return;
+  }
+
+  if (subcommand === "doctor") {
+    const hubFile = await client.resolveHubFile();
+    const executable = await client.resolveExecutable();
+    const live = await client.discover();
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          hubReachable: Boolean(live),
+          hubPort: live?.port ?? null,
+          hubFileResolved: Boolean(hubFile),
+          desktopExecutableFound: Boolean(executable),
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return;
+  }
+
+  process.stderr.write(
+    [
+      "StarLite universal Agent bridge",
+      "Usage:",
+      "  starlite-bridge mcp --agent <slug> [--name <label>] [--title <title>] [--exe <path>] [--no-launch]",
+      "  starlite-bridge hook --agent <slug> [--event <name>] [--state <state>] [--activity <act>] [--tool <name>] [--exe <path>] [--no-launch]",
+      "  starlite-bridge snippet <antigravity|codex> [--exe <path>]",
+      "  starlite-bridge doctor",
+    ].join("\n") + "\n",
+  );
+  process.exitCode = 1;
+}
+
+interface ParsedFlags {
+  agent?: string;
+  name?: string;
+  title?: string;
+  event?: string;
+  state?: string;
+  activity?: string;
+  tool?: string;
+  exe?: string;
+  hubFile?: string;
+  noLaunch?: boolean;
+}
+
+function parseFlags(argv: string[]): ParsedFlags {
+  const out: ParsedFlags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--no-launch") {
+      out.noLaunch = true;
+      continue;
+    }
+    const next = argv[i + 1];
+    if (!next || next.startsWith("--")) continue;
+    if (arg === "--agent") {
+      out.agent = next;
+      i += 1;
+    } else if (arg === "--name") {
+      out.name = next;
+      i += 1;
+    } else if (arg === "--title") {
+      out.title = next;
+      i += 1;
+    } else if (arg === "--event") {
+      out.event = next;
+      i += 1;
+    } else if (arg === "--state") {
+      out.state = next;
+      i += 1;
+    } else if (arg === "--activity") {
+      out.activity = next;
+      i += 1;
+    } else if (arg === "--tool") {
+      out.tool = next;
+      i += 1;
+    } else if (arg === "--exe") {
+      out.exe = next;
+      i += 1;
+    } else if (arg === "--hub-file") {
+      out.hubFile = next;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function readBoundedStdin(maxBytes: number): Promise<string> {
+  if (process.stdin.isTTY) return Promise.resolve("");
+  return new Promise(resolve => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+    const timer = setTimeout(finish, 400);
+    timer.unref();
+    process.stdin.on("data", (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (bytes + buf.length > maxBytes) {
+        finish();
+        return;
+      }
+      bytes += buf.length;
+      chunks.push(buf);
+    });
+    process.stdin.once("end", finish);
+    process.stdin.once("error", finish);
+  });
+}
+
+void main().catch(() => {
+  if (process.argv[2] === "hook") {
+    process.stdout.write("{}\n");
+    process.exitCode = 0;
+  } else {
+    process.exitCode = 1;
+  }
+});

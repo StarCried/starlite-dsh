@@ -22,7 +22,7 @@ const custom:LibraryModel={...model,id:"custom",title:"自定义角色"};
 const button=() => document.querySelector<HTMLButtonElement>("#add-model")!;
 const activeIdle=() => document.querySelector<HTMLSelectElement>('#animation-mappings select[data-state="idle"]')!;
 const tick=() => new Promise(resolve => setTimeout(resolve,0));
-type NativeArgs={patch?:Partial<DesktopPreferences>;modelId?:string|null;mappings?:AnimationMappings;adjustments?:ModelAdjustments};
+type NativeArgs={patch?:Partial<DesktopPreferences>;modelId?:string|null;mappings?:AnimationMappings;adjustments?:ModelAdjustments;requested?:boolean};
 let current:DesktopSettings;
 
 beforeEach(() => {
@@ -84,6 +84,7 @@ async function launch(initial:DesktopSettings=installed,prepared:DesktopSettings
   if(command==="prepare_model"){if(prepared instanceof Error)throw prepared;current=structuredClone(prepared);}
   else if(command==="get_model_license")return terms;
   else if(command==="select_model")current={...current,activeModelId:args!.modelId!};
+  else if(command==="request_model_update")current={...current,pendingModelUpdates:args!.requested?[args!.modelId!]:[]};
   else if(command==="remove_model"){
    current={...current,models:current.models.filter(item=>item.id!==args!.modelId),activeModelId:current.activeModelId===args!.modelId?null:current.activeModelId};
    return {settings:structuredClone(current)};
@@ -97,6 +98,27 @@ async function launch(initial:DesktopSettings=installed,prepared:DesktopSettings
  });
  await startSettings();
 }
+
+it.each(["zh-CN","en"] as const)("queues and cancels an example update without changing the model (%s)",async locale=>{
+ setUiLocale(locale);
+ try {
+  await launch(installed,installed,[{id:"weiguang-default",title:"微光",sha256:"c".repeat(64)}]);
+  const find=(text:string)=>[...document.querySelectorAll<HTMLButtonElement>(".model-card-actions button")].find(b=>b.textContent===text)!;
+  find(locale==="en"?"Update example model":"更新示例模型").click();
+  await vi.waitFor(()=>expect(current.pendingModelUpdates).toEqual([model.id]));
+  expect(current.models).toEqual(installed.models);
+  expect(current.preferences).toEqual(preferences);
+  expect(document.getElementById("settings-status")?.textContent).toContain(locale==="en"?"Restart DSH":"重启 DSH");
+  find(locale==="en"?"Cancel update":"取消更新").click();
+  await vi.waitFor(()=>expect(current.pendingModelUpdates).toEqual([]));
+  expect(current.models).toEqual(installed.models);
+ } finally {setUiLocale("zh-CN");}
+});
+
+it("does not offer updates for current examples or custom models",async()=>{
+ await launch({...installed,models:[model,custom]}, {...installed,models:[model,custom]}, [{id:model.id,title:model.title,sha256:model.sourceSha256}]);
+ expect([...document.querySelectorAll(".model-card-actions button")].some(b=>b.textContent==="更新示例模型")).toBe(false);
+});
 
 function edit(id:string,value:string) {
  const field=document.getElementById(id) as HTMLInputElement;field.value=value;field.dispatchEvent(new Event("change",{bubbles:true}));return field;
@@ -355,7 +377,7 @@ it("allows cancelling a pending starter download without an installed model entr
 it("preserves legacy models without advertising disabled Inochi2D as VRM",async () => {
  await launch({...installed,models:[model,{...custom,backend:"inochi2d"}]});
  const card=document.querySelector<HTMLButtonElement>('[data-model-id="custom"]')!;
- expect(card.disabled).toBe(true);expect(card.textContent).toContain("Inochi2D · 本版本暂不支持");
+ expect(card.disabled).toBe(true);expect(card.textContent).toContain("已归档格式 · 不再支持");
 });
 
 describe("automatic settings persistence",() => {

@@ -32,6 +32,7 @@ export class ModelViewportBridge {
   #viewport = BASE;
   #screenSpace: number | undefined;
   #bubbleAnchor: ModelBubbleAnchor | undefined;
+  #agentBarReserve = 0;
   readonly #bubbleResize: ResizeObserver;
   readonly #bubbleVisibility: MutationObserver;
   #pending = 0;
@@ -101,6 +102,17 @@ export class ModelViewportBridge {
     this.#layoutBubble();
   }
 
+  get bubbleAnchor(): ModelBubbleAnchor | undefined {
+    return this.#bubbleAnchor;
+  }
+
+  setAgentBarReserved(reservePx: number): void {
+    const next = Number.isFinite(reservePx) && reservePx > 0 ? Math.round(reservePx) : 0;
+    if (next === this.#agentBarReserve) return;
+    this.#agentBarReserve = next;
+    this.#layoutBubble();
+  }
+
   ready(): Promise<void> { return this.#tail; }
 
   get modelRect(): {left:number;top:number;width:number;height:number} {
@@ -112,6 +124,7 @@ export class ModelViewportBridge {
     this.#bubbleResize.disconnect();
     this.#bubbleVisibility.disconnect();
     this.#bubbleAnchor = undefined;
+    this.#agentBarReserve = 0;
     return this.configure(false);
   }
 
@@ -121,8 +134,9 @@ export class ModelViewportBridge {
     // Legacy renderers use empty portrait headroom for billing. A real visible
     // head anchor already excludes that space, so every card shares its gap.
     const inset = this.#bubbleAnchor?.y ?? (this.bubble.dataset.bubbleKind === "billing" ? BILLING_INSET : 0);
+    const reserve = !this.bubble.hidden && this.#agentBarReserve > 0 ? this.#agentBarReserve : 0;
     const maxHeight = above === undefined ? MAX_BUBBLE_HEIGHT
-      : Math.max(MIN_BUBBLE_HEIGHT,Math.min(MAX_BUBBLE_HEIGHT,Math.floor(above+inset-BUBBLE_MARGIN-BUBBLE_GAP)));
+      : Math.max(MIN_BUBBLE_HEIGHT,Math.min(MAX_BUBBLE_HEIGHT,Math.floor(above+inset-BUBBLE_MARGIN-BUBBLE_GAP-reserve)));
     const previousHeight = this.anchor.style.getPropertyValue("--bubble-max-height");
     const previousTop = this.anchor.style.getPropertyValue("--bubble-top");
     const previousLeft = this.anchor.style.getPropertyValue("--bubble-left");
@@ -135,7 +149,7 @@ export class ModelViewportBridge {
     // edge only the bubble moves; the model keeps its user-chosen screen anchor.
     const bodyTop=-this.#viewport.top;
     const workTop = above === undefined ? BUBBLE_MARGIN : bodyTop-above+BUBBLE_MARGIN;
-    const top = Math.max(BUBBLE_MARGIN,bodyTop+inset-BUBBLE_GAP-visibleHeight,workTop);
+    const top = Math.max(BUBBLE_MARGIN,bodyTop+inset-BUBBLE_GAP-reserve-visibleHeight,workTop);
     const halfWidth = (BASE.width-32)/2;
     const left = Math.max(BUBBLE_MARGIN+halfWidth,Math.min(this.#viewport.width-BUBBLE_MARGIN-halfWidth,
       -this.#viewport.left+(this.#bubbleAnchor?.x ?? this.#viewport.baseWidth/2)));

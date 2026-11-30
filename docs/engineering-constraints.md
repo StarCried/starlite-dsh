@@ -7,7 +7,8 @@
   It is not a general desktop-pet framework. Do not silently replace a live
   Host connection when another profile or installation starts.
 - An explicit `host-stopped` terminal event on the authenticated current SSE
-  stream releases ownership immediately and adopts the first queued successor.
+  stream releases ownership immediately and adopts the first queued successor,
+  or exits the companion immediately when no successor is queued.
   Unexpected EOF/errors retain the 60-second lease; disconnected arrivals queue
   silently, and only a live connected Host conflict warns. Never infer shutdown
   from a timeout. Pause the retained renderer while offline and reuse it on
@@ -151,7 +152,8 @@
   every uploaded name, size and digest and the anonymously downloaded bytes.
 - Default examples remain separate VRMs. The launcher accepts legacy schema 2
   Weiguang descriptors and schema 3 metadata catalogs with `weiguang-default`
-  and optional `bluefish-default`; acquire only the selected ID. Never add an
+  and optional `bluefish-default`; acquire the selected missing example and
+  explicitly queued updates to installed examples. Never add an
   unverified URL/hash to make an unavailable example appear in settings.
   Catalog licenses must be readable without downloading model bytes. The model
   terms in `docs/` mirror the same documents in the StarLite component repository;
@@ -160,6 +162,10 @@
   present in the user's model library needs no download. Program cache keys
   include the EXE hash, so checking that cache alone causes needless downloads
   and a 30-second launch delay after upgrades when GitHub is unavailable.
+  Explicit example updates validate new bytes and existing mappings before atomic
+  replacement. Preserve identity, selection, mappings and saved calibration; fill
+  only never-configured tail defaults. Persist explicit tail clears, and do not
+  restore absent tail settings when the previous asset already supplied them.
   Keep model path/content validation in the native loader; the Host only reads
   the bounded selection/library metadata and does not follow model paths.
 
@@ -196,7 +202,7 @@
   Do not restore the retired custom ZIP resource-pack format or import UI.
 - `extras.starlite.adjustments` seeds a new import's model-local settings only.
   Validate it with `ModelAdjustments`; never reapply it on load, selection or
-  upgrade, because clearing saved adjustments intentionally restores the program
+  ordinary upgrade, because clearing saved adjustments intentionally restores the program
   baseline. Pose values directly calibrate `StarLiteIdle`, without rewriting
   mappings. The runtime's three generated gestures rebase to the selected Idle
   reference pose, including calibration; model-authored or imported clips are

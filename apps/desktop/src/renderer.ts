@@ -25,7 +25,7 @@ export function modelConfig(settings: DesktopSettings): Record<string, unknown> 
   const model = selectedModel(settings);
   if (settings.activeModelId === null) throw new Error("Model is disabled");
   if (!model) throw new Error("No installed model");
-  if (model.backend !== "vrm") throw new Error("Inochi2D is disabled in this version");
+  if (model.backend !== "vrm") throw new Error("Unsupported model backend");
   if (!model.vrm) throw new Error("Model component is incomplete");
   return {
     backend: model.backend, locale:uiLocale(), model: convertFileSrc(model.modelPath), fallback: TRANSPARENT_PIXEL,
@@ -67,7 +67,7 @@ export async function mountModel(host: HTMLElement, settings: DesktopSettings, s
   signal.addEventListener("abort", cleanup, {once:true});
   try {
     const controller = await core.mountModelWidget(surface, config, {
-      inochi2d: async () => { throw new Error("Inochi2D is disabled in this version"); },
+      inochi2d: async () => { throw new Error("Unsupported model backend"); },
       vrm: () => load("vrm"),
     }, {signal});
     if (controller.status === "fallback" || controller.status === "disabled") {controller.destroy(); throw new Error("Model failed to load");}

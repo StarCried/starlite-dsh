@@ -293,6 +293,7 @@ pub fn install_prepared_character(
         let model = LibraryModel {
             // Seed new imports once; saved user adjustments remain authoritative.
             adjustments: vrm.default_adjustments.clone(),
+            tail_sway_customized: false,
             id: id.unwrap_or_else(|| format!("model-{}", Uuid::new_v4())),
             title: if title.trim().is_empty() {
                 crate::locale::message("VRM 模型").into()
@@ -345,6 +346,112 @@ pub fn update_preferences(
     Ok(next)
 }
 
+/// Replace an explicitly selected example only after its new assets and existing
+/// mappings validate. The durable library update precedes old-cache cleanup.
+pub fn replace_example(
+    app: &AppHandle,
+    current: DesktopSettings,
+    id: &str,
+    prepared: vrm::Prepared,
+    license: ModelLicense,
+) -> Result<DesktopSettings, String> {
+    replace_in_library(
+        current,
+        id,
+        prepared,
+        license,
+        &settings::models_dir(app)?,
+        |next| settings::store(app, next),
+    )
+}
+
+fn replace_in_library(
+    mut current: DesktopSettings,
+    id: &str,
+    prepared: vrm::Prepared,
+    license: ModelLicense,
+    root: &Path,
+    commit: impl FnOnce(&DesktopSettings) -> Result<(), String>,
+) -> Result<DesktopSettings, String> {
+    let index = current
+        .models
+        .iter()
+        .position(|model| model.id == id)
+        .filter(|_| settings::is_default_model_id(id))
+        .ok_or_else(|| crate::locale::message("请选择已安装的示例模型。").to_string())?;
+    let previous = current.models[index].clone();
+    if previous.data.source_sha256 == prepared.source_sha256 {
+        current.pending_model_updates.retain(|value| value != id);
+        commit(&current)?;
+        return Ok(current);
+    }
+    settings::validate_mappings(&previous.data.mappings, &prepared.catalog())?;
+    // Older releases did not record a cleared tail preference. If the installed
+    // asset already supplied tail defaults, absence means keep it cleared.
+    let old_tail_default = vrm::inspect(Path::new(&previous.data.model_path), &[], None)
+        .ok()
+        .and_then(|model| model.default_adjustments)
+        .and_then(|value| value.tail_sway)
+        .is_some();
+    let mut next_model = previous.clone();
+    next_model.adjustments = merge_example_adjustments(
+        &previous,
+        prepared.default_adjustments.as_ref(),
+        old_tail_default,
+    );
+    let output = root.join(format!("model-{}", Uuid::new_v4()));
+    let result = (|| {
+        let (model_path, data) = prepared.write(&output)?;
+        if let Some(tail) = next_model
+            .adjustments
+            .as_ref()
+            .and_then(|value| value.tail_sway.as_ref())
+        {
+            vrm::validate_tail_root_file(Path::new(&model_path), &tail.root_bone)?;
+        }
+        next_model.data.model_path = model_path;
+        next_model.data.source_sha256 = prepared.source_sha256.clone();
+        next_model.data.animations = prepared.catalog();
+        next_model.data.vrm = Some(data);
+        next_model.data.license = Some(license);
+        current.models[index] = next_model;
+        current.pending_model_updates.retain(|value| value != id);
+        commit(&current)?;
+        Ok(current)
+    })();
+    match result {
+        Ok(next) => {
+            if let Some(cache) = managed_cache(root, &previous, &next.models) {
+                let _ = cleanup_managed_cache(&cache);
+            }
+            Ok(next)
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&output);
+            Err(error)
+        }
+    }
+}
+
+fn merge_example_adjustments(
+    previous: &LibraryModel,
+    defaults: Option<&settings::ModelAdjustments>,
+    old_tail_default: bool,
+) -> Option<settings::ModelAdjustments> {
+    let mut adjustments = previous.adjustments.clone();
+    if !previous.tail_sway_customized
+        && !old_tail_default
+        && adjustments
+            .as_ref()
+            .is_none_or(|value| value.tail_sway.is_none())
+    {
+        if let Some(tail) = defaults.and_then(|value| value.tail_sway.clone()) {
+            adjustments.get_or_insert_with(Default::default).tail_sway = Some(tail);
+        }
+    }
+    adjustments
+}
+
 pub fn update_mappings(
     app: &AppHandle,
     model_id: String,
@@ -388,6 +495,179 @@ fn backend_for_path(path: &std::path::Path) -> Result<ModelBackend, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn example_asset(root: &Path, tail: bool) -> vrm::Prepared {
+        let mut json = vrm::tests::model();
+        json["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"name":"Tail"}));
+        if tail {
+            json["extras"]["starlite"]["adjustments"] = serde_json::json!({"tailSway":{"rootBone":"Tail","amplitudeDegrees":35,"periodSeconds":10}});
+        }
+        let file = root.join(format!("source-{tail}.vrm"));
+        fs::write(&file, vrm::tests::glb(json, vec![])).unwrap();
+        vrm::inspect(&file, &[], None).unwrap()
+    }
+
+    fn example_library(root: &Path) -> DesktopSettings {
+        let asset = example_asset(root, false);
+        let directory = root.join(format!("model-{}", Uuid::new_v4()));
+        let (model_path, data) = asset.write(&directory).unwrap();
+        let mut settings = DesktopSettings::default();
+        settings.models.push(LibraryModel {
+            id: "weiguang-default".into(),
+            title: "My character".into(),
+            tail_sway_customized: false,
+            adjustments: Some(
+                serde_json::from_value(
+                    serde_json::json!({"idle":{"wristLiftDegrees":17},"gaze":{"headStrength":0.8}}),
+                )
+                .unwrap(),
+            ),
+            data: InstalledModel {
+                backend: ModelBackend::Vrm,
+                model_path,
+                source_sha256: asset.source_sha256.clone(),
+                animations: asset.catalog(),
+                mappings: asset.default_mappings.clone(),
+                inochi2d: None,
+                vrm: Some(data),
+                license: None,
+            },
+        });
+        settings
+            .pending_model_updates
+            .push("weiguang-default".into());
+        settings
+    }
+
+    #[test]
+    fn example_update_keeps_preferences_mappings_identity_and_publishes_before_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut current = example_library(temp.path());
+        current.active_model_id = None;
+        current.preferences.scale = 0.8;
+        let old = PathBuf::from(&current.models[0].data.model_path);
+        let preferences = serde_json::to_value(&current.preferences).unwrap();
+        let mappings = serde_json::to_value(&current.models[0].data.mappings).unwrap();
+        let updated = replace_in_library(
+            current,
+            "weiguang-default",
+            example_asset(temp.path(), true),
+            ModelLicense {
+                title: "Terms".into(),
+                text: "Example terms".into(),
+            },
+            temp.path(),
+            |next| {
+                assert!(old.exists());
+                assert!(Path::new(&next.models[0].data.model_path).exists());
+                assert!(next.pending_model_updates.is_empty());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!old.exists());
+        assert!(updated.active_model_id.is_none());
+        assert_eq!(
+            serde_json::to_value(&updated.preferences).unwrap(),
+            preferences
+        );
+        assert_eq!(
+            serde_json::to_value(&updated.models[0].data.mappings).unwrap(),
+            mappings
+        );
+        assert_eq!(updated.models[0].title, "My character");
+        assert_eq!(
+            serde_json::to_value(&updated.models[0].adjustments).unwrap(),
+            serde_json::json!({"idle":{"wristLiftDegrees":17.0},"gaze":{"headStrength":0.8},"tailSway":{"rootBone":"Tail","amplitudeDegrees":35.0,"periodSeconds":10.0}})
+        );
+    }
+
+    #[test]
+    fn failed_example_update_keeps_the_old_assets_and_removes_only_its_staging_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let current = example_library(temp.path());
+        let old = current.models[0].data.model_path.clone();
+        let error = replace_in_library(
+            current,
+            "weiguang-default",
+            example_asset(temp.path(), true),
+            ModelLicense {
+                title: "Terms".into(),
+                text: "Terms".into(),
+            },
+            temp.path(),
+            |_| Err("disk full".into()),
+        )
+        .unwrap_err();
+        assert_eq!(error, "disk full");
+        assert!(Path::new(&old).exists());
+        assert_eq!(
+            fs::read_dir(temp.path())
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.path().is_dir())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn example_update_rejects_missing_mapped_motion_before_replacing_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut current = example_library(temp.path());
+        current.models[0].data.mappings.click = vec!["RemovedMotion".into()];
+        let old = current.models[0].data.model_path.clone();
+        assert!(replace_in_library(
+            current,
+            "weiguang-default",
+            example_asset(temp.path(), true),
+            ModelLicense {
+                title: "Terms".into(),
+                text: "Terms".into()
+            },
+            temp.path(),
+            |_| panic!("must not commit incompatible mappings"),
+        )
+        .is_err());
+        assert!(Path::new(&old).exists());
+    }
+
+    #[test]
+    fn example_update_respects_disabled_or_cleared_tail_preferences() {
+        let temp = tempfile::tempdir().unwrap();
+        let defaults = example_asset(temp.path(), true)
+            .default_adjustments
+            .unwrap();
+        let mut model = example_library(temp.path()).models.remove(0);
+        model.adjustments.as_mut().unwrap().tail_sway = Some(
+            serde_json::from_value(
+                serde_json::json!({"rootBone":"Tail","amplitudeDegrees":0,"periodSeconds":12}),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            merge_example_adjustments(&model, Some(&defaults), false)
+                .unwrap()
+                .tail_sway
+                .unwrap()
+                .amplitude_degrees,
+            Some(0.0)
+        );
+        model.adjustments.as_mut().unwrap().tail_sway = None;
+        model.tail_sway_customized = true;
+        assert!(merge_example_adjustments(&model, Some(&defaults), false)
+            .unwrap()
+            .tail_sway
+            .is_none());
+        model.tail_sway_customized = false;
+        assert!(merge_example_adjustments(&model, Some(&defaults), true)
+            .unwrap()
+            .tail_sway
+            .is_none());
+    }
 
     fn installed_model(root: &Path, id: &str) -> LibraryModel {
         let directory = root.join(format!("model-{}", Uuid::new_v4()));

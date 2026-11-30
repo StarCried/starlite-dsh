@@ -119,3 +119,24 @@ it("cannot resurrect a cancelled acquire when native baseline capture finishes l
   expect(vi.mocked(f.view.enter).mock.calls[0]![0].aborted).toBe(true);
   expect(vi.mocked(f.view.ack).mock.calls.filter(([a])=>a.commandId===acquire.commandId).map(([a])=>a.status)).toEqual(["interrupted"]);
 });
+it("isolates sequence deduplication per channel so low-sequence DSH acquires work after high-sequence Hub traffic",async()=>{
+  const f=fixture();
+  const hubLease="22222222-2222-4222-8222-222222222222";
+  const dshLease="33333333-3333-4333-8333-333333333333";
+  // Hub advances its own independent sequence to 10 and releases.
+  f.presenter.receive({controlVersion:1,sequence:10,leaseId:hubLease,commandId:crypto.randomUUID(),leaseMs:CONTROL_LEASE_MS,kind:"acquire",sessionTitle:"Codex"},"hub");
+  await Promise.resolve();await Promise.resolve();
+  expect(f.presenter.owner?.leaseId).toBe(hubLease);
+  // While Hub holds lease, DSH disconnect does not disturb Hub ownership.
+  f.presenter.disconnect("dsh");
+  expect(f.presenter.owner?.leaseId).toBe(hubLease);
+  f.presenter.receive({controlVersion:1,sequence:11,leaseId:hubLease,commandId:crypto.randomUUID(),leaseMs:CONTROL_LEASE_MS,kind:"release",reason:"user"},"hub");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.presenter.busy).toBe(false);
+  // DSH immediately acquires with sequence 1 (lower than Hub's 11) without being dropped!
+  const dshAcquire={controlVersion:1 as const,sequence:1,leaseId:dshLease,commandId:crypto.randomUUID(),leaseMs:CONTROL_LEASE_MS,kind:"acquire" as const,sessionTitle:"DSH"};
+  f.presenter.receive(dshAcquire,"dsh");
+  await Promise.resolve();await Promise.resolve();
+  expect(f.presenter.owner?.leaseId).toBe(dshLease);
+  expect(vi.mocked(f.view.ack).mock.calls.filter(([a])=>a.commandId===dshAcquire.commandId).map(([a])=>a.status)).toEqual(["started","completed"]);
+});

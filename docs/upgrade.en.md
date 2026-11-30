@@ -12,15 +12,21 @@ Installing `dsh-starlite` selects `latest`. Check [npm](https://www.npmjs.com/pa
 
 The plugin prepares its matching Windows program automatically. User data is separate from the program cache. No installer, administrator permission, Rust toolchain, or manual EXE path is needed. Existing Inochi2D data is preserved but disabled in this release.
 
+## Updating example models
+
+Plugin upgrades do not replace imported models. Select **Update example model** when an example card offers it; restart DSH if a download is needed, or cancel to keep the current model. Validation and compatibility with existing motion mappings are checked before replacement. Names, mappings and saved adjustments are preserved. Tail defaults are added only where never configured; explicitly disabled or cleared tails stay disabled. Original VRM files are unchanged.
+
 ## The companion does not appear
 
-Check that the active Host/profile has the plugin installed and enabled, Windows has WebView2, and WSL has Windows interoperability if used. Open StarLite settings from the tray. A connected second Host will not be displaced; stop the original Host and allow its reconnect period to end.
+Check that the active Host/profile has the plugin installed and enabled, Windows has WebView2, and WSL has Windows interoperability if used. Open StarLite settings from the tray. A connected Host will not be displaced: normal shutdown immediately hands over to the first queued Host, or exits StarLite if none is queued. Only unexpected disconnections keep a reconnect period.
 
 An example marked **Pending download** needs a DSH restart. Check access to the pinned HTTPS source if downloading fails. Existing user models remain unchanged.
 
 For a damaged program cache, fully exit DSH and StarLite, open `%LOCALAPPDATA%\StarCried\StarLite\companions` in Explorer, and remove only the affected version/hash subdirectory. Restart DSH to restage it. Do not remove `%APPDATA%\com.starcried.dsh-inochi2d-pet`, which contains user models and preferences.
 
 ## Model, pose, or tracking problems
+
+Head sensitivity ranges from 0% to 200%, with a 100% default. The old 200% response is now labeled 150%; the new maximum is equivalent to the old 267%. Explicit saved values retain their response. Eye following and angular limits are unchanged.
 
 Open **Model information** for capabilities and resource counts. Triangle color is a single reference threshold, not an overall quality rank or measured FPS.
 
@@ -34,7 +40,7 @@ Show bubbles off hides all bubbles while preserving animation. Hide session cont
 
 Double-click should open the existing official Desktop app or the CLI/Web interface, not launch another Host. Report the exact DSH installation/version, profile, and error if it does not.
 
-Billing requires an official DeepSeek API key configured in DSH, not merely a desktop account login. Unsupported gateways and incomplete pricing are marked rather than guessed. No paid inference request is necessary to test basic interaction or balance access.
+Billing prefers the signed-in DeepSeek account through DSH’s official account service. Without account access, a supported official DeepSeek API key can query API balance. Account spending remains on DSH’s usage page; the daily estimate applies only to API-key mode. No paid inference request is needed for these checks.
 
 ## Show debug info
 
@@ -47,3 +53,4 @@ With **Environment lighting** also enabled, outlines show the actual sample regi
 ## Reporting a problem
 
 Include StarLite and DSH versions, Windows version, Desktop/CLI/Web/WSL mode, display scaling, reproducible steps, and whether the issue also affects a fresh example. Keep API keys, prompts, session logs, and private models out of public issues. English and Chinese reports are welcome.
+

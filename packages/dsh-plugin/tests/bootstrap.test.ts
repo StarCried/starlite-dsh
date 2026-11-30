@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertWindowsGuiExecutable, parseCompanionManifest, prepareEmbeddedCompanion } from "../src/bootstrap.js";
-import { defaultModelToAcquire } from "../src/launcher.js";
+import { defaultModelsToAcquire } from "../src/launcher.js";
 
 const VERSION = "0.1.0-alpha.0";
 const EXE = "dsh-inochi2d-pet.exe";
@@ -104,7 +104,7 @@ describe("embedded Windows companion and separate character bootstrap", () => {
     await writeFile(settings,JSON.stringify({schemaVersion:4,activeModelId:"weiguang-default",
       models:[{id:"weiguang-default",backend:"vrm",modelPath:"native-owned/model.vrm"}]}));
     f.request.mockRejectedValue(new Error("network must not be needed for an installed model"));
-    const prepare = async () => prepareEmbeddedCompanion({...f.options,defaultModelId:await defaultModelToAcquire(settings)});
+    const prepare = async () => prepareEmbeddedCompanion({...f.options,defaultModelId:(await defaultModelsToAcquire(settings))[0] ?? null});
     const first = await prepare();
     // A changed EXE creates a different cache with no downloaded model file.
     const upgradedExe = Buffer.from(f.executable);upgradedExe[upgradedExe.length-1] = 1;

@@ -1677,9 +1677,9 @@ fn validate_profile(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn glb(value: Value, mut bin: Vec<u8>) -> Vec<u8> {
+    pub(crate) fn glb(value: Value, mut bin: Vec<u8>) -> Vec<u8> {
         if bin.is_empty() && value["buffers"][0]["byteLength"] == 12 {
             bin = vec![0; 12];
         }
@@ -1703,7 +1703,7 @@ mod tests {
         }
         bytes
     }
-    fn model() -> Value {
+    pub(crate) fn model() -> Value {
         let names = [
             "hips",
             "spine",
@@ -2255,7 +2255,7 @@ mod tests {
             json!({"idle":{"unknownAngle":30}}),
             json!({"idle":{"wristLiftDegrees":"30"}}),
             json!({"idle":{"wristLiftDegrees":46}}),
-            json!({"gaze":{"headStrength":2.1}}),
+            json!({"gaze":{"headStrength":2.67}}),
             json!({"gaze":{"eyeStrength":-1}}),
             json!({"gaze":{"smoothingMs":0}}),
         ] {

@@ -58,6 +58,12 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@types/node@24.13.3)(happy-dom@21.0.4)(vite@8.2.4(@types/node@24.13.3)(esbuild@0.28.2)(yaml@2.9.1))
 
+  packages/agent-bridge:
+    dependencies:
+      '@starcried/starlite-dsh-protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
   packages/dsh-plugin:
     dependencies:
       open:

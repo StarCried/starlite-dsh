@@ -189,7 +189,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     )?;
 
     let mut builder = TrayIconBuilder::new()
-        .tooltip("StarLite for DSH")
+        .tooltip("StarLite")
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| handle_menu(app, event.id.as_ref()));
@@ -217,6 +217,7 @@ fn handle_menu(app: &AppHandle, id: &str) {
             let _ = app.emit("tray-action", "reset");
         }
         "quit" => {
+            app.state::<crate::hub::HubState>().shutdown();
             crate::model_viewport::restore_before_exit(app);
             app.exit(0);
         }

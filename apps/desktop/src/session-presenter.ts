@@ -24,6 +24,7 @@ type Pending={frame:ControlFrame;abort:AbortController};
  * accepts one in-flight operation. No session content is persisted or logged. */
 export class SessionPresenter {
   #owner:SessionOwner|undefined;
+  #ownerChannel:string|undefined;
   #ready=false;
   #restoring:Promise<void>|undefined;
   #acquire:Pending|undefined;
@@ -32,28 +33,30 @@ export class SessionPresenter {
   #bubbleTimer:ReturnType<typeof setTimeout>|undefined;
   #bubbleOwner:Pending|undefined;
   #leaseTimer:ReturnType<typeof setTimeout>|undefined;
-  #lastSequence=-1;
+  #lastSequence=new Map<string,number>();
   #seen=new Set<string>();
   constructor(readonly view:SessionPresentation){}
   get owner():SessionOwner|undefined{return this.#owner;}
   get busy():boolean{return Boolean(this.#owner||this.#restoring);}
   get restoring():boolean{return Boolean(this.#restoring);}
 
-  receive(input:ControlFrame):void {
+  receive(input:ControlFrame,channel="dsh"):void {
     // Validate again at the presentation boundary; native/tests cannot bypass
     // finite bounds or smuggle arbitrary fields through a typed caller.
     let frame:ControlFrame;
     try{frame=parseControlFrame(input);}catch{return;}
-    if(frame.sequence<=this.#lastSequence||this.#seen.has(frame.commandId))return;
-    this.#lastSequence=frame.sequence;this.#seen.add(frame.commandId);
+    const lastSequence=this.#lastSequence.get(channel)??-1;
+    if(frame.sequence<=lastSequence||this.#seen.has(frame.commandId))return;
+    this.#lastSequence.set(channel,frame.sequence);this.#seen.add(frame.commandId);
     if(this.#seen.size>128)this.#seen.delete(this.#seen.values().next().value!);
     if(frame.kind==="acquire"){
       if(this.#owner?.leaseId===frame.leaseId&&this.#ready&&this.view.available()){
         this.#owner={leaseId:frame.leaseId,title:frame.sessionTitle};this.#renew(frame.leaseMs);
         this.view.changed(this.#owner);this.#ack(frame,"started");this.#ack(frame,"completed");return;
       }
-      if(this.busy||!this.view.available()){this.#ack(frame,"rejected","unavailable");return;}
+      if(this.busy||!this.view.available()){this.#ack(frame,"rejected",this.busy?"busy":"unavailable");return;}
       this.#owner={leaseId:frame.leaseId,title:frame.sessionTitle};
+      this.#ownerChannel=channel;
       const pending={frame,abort:new AbortController()};this.#acquire=pending;
       this.#renew(frame.leaseMs);this.view.changed(this.#owner);
       void this.view.enter(pending.abort.signal).then(()=>{
@@ -137,10 +140,17 @@ export class SessionPresenter {
 
   /** Manual input ends ownership before applying the user's change. */
   release(reason:ControlRelease["reason"]="user",restorePosition=true):Promise<void>{return this.#end(reason,restorePosition);}
-  disconnect():void {void this.#end(undefined,true);this.#lastSequence=-1;this.#seen.clear();}
+  disconnect(channel?:string):void {
+    if(channel){
+      this.#lastSequence.delete(channel);
+      if(this.#ownerChannel===channel)void this.#end(undefined,true);
+      return;
+    }
+    void this.#end(undefined,true);this.#lastSequence.clear();this.#seen.clear();
+  }
   #end(reason:ControlRelease["reason"]|undefined,restorePosition:boolean):Promise<void>{
     if(!this.#owner)return this.#restoring??Promise.resolve();
-    const owner=this.#owner;this.#owner=undefined;this.#ready=false;
+    const owner=this.#owner;this.#owner=undefined;this.#ownerChannel=undefined;this.#ready=false;
     if(this.#leaseTimer!==undefined)clearTimeout(this.#leaseTimer);this.#leaseTimer=undefined;
     for(const pending of [this.#acquire,this.#stage])if(pending){pending.abort.abort();this.#ack(pending.frame,"interrupted");}
     this.#acquire=undefined;this.#stage=undefined;

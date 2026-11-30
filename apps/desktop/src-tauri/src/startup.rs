@@ -3,12 +3,22 @@ use std::sync::Mutex;
 
 /// Immutable first valid launch, retained only in this process's memory.
 #[derive(Default)]
-pub struct InitialConnection(Mutex<Option<String>>);
+pub struct InitialConnection {
+    first_url: Mutex<Option<String>>,
+    agent_launched: Mutex<bool>,
+}
 
 impl InitialConnection {
     pub fn from_arguments<S: AsRef<OsStr>>(arguments: impl IntoIterator<Item = S>) -> Self {
-        let state = Self::default();
-        state.remember_first_valid(arguments);
+        let collected: Vec<_> = arguments
+            .into_iter()
+            .map(|value| value.as_ref().to_owned())
+            .collect();
+        let state = Self {
+            first_url: Mutex::new(None),
+            agent_launched: Mutex::new(is_agent_launch(&collected)),
+        };
+        state.remember_first_valid(&collected);
         state
     }
 
@@ -17,10 +27,16 @@ impl InitialConnection {
             .into_iter()
             .map(|value| value.as_ref().to_owned())
             .collect();
+        if is_agent_launch(&arguments) {
+            if let Ok(mut agent) = self.agent_launched.lock() {
+                *agent = true;
+            }
+            return;
+        }
         if !is_connection_launch(&arguments) {
             return;
         }
-        if let (Some(url), Ok(mut current)) = (arguments[1].to_str(), self.0.lock()) {
+        if let (Some(url), Ok(mut current)) = (arguments[1].to_str(), self.first_url.lock()) {
             if current.is_none() {
                 *current = Some(url.to_owned());
             }
@@ -28,7 +44,17 @@ impl InitialConnection {
     }
 
     pub fn first_url(&self) -> Option<String> {
-        self.0.lock().ok().and_then(|current| current.clone())
+        self.first_url.lock().ok().and_then(|current| current.clone())
+    }
+
+    pub fn launch_mode(&self) -> &'static str {
+        if self.first_url().is_some() {
+            "connection"
+        } else if self.agent_launched.lock().is_ok_and(|value| *value) {
+            "agent"
+        } else {
+            "manual"
+        }
     }
 }
 
@@ -51,7 +77,7 @@ pub fn is_connection_launch<S: AsRef<OsStr>>(arguments: impl IntoIterator<Item =
     let Ok(url) = raw.parse::<tauri::Url>() else {
         return false;
     };
-    if url.scheme() != "dsh-inochi2d-pet"
+    if !matches!(url.scheme(), "dsh-inochi2d-pet" | "starlite")
         || url.host_str() != Some("connect")
         || !matches!(url.path(), "" | "/")
         || !url.username().is_empty()
@@ -94,9 +120,30 @@ pub fn is_connection_launch<S: AsRef<OsStr>>(arguments: impl IntoIterator<Item =
         .is_ok_and(|id| id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122)
 }
 
+/// Agent bridges pass `--agent-launch` when spawning the companion on demand so
+/// Settings stays hidden while the local Hub serves the registering Agent.
+pub fn is_agent_launch<S: AsRef<OsStr>>(arguments: impl IntoIterator<Item = S>) -> bool {
+    let mut arguments = arguments.into_iter();
+    if arguments.next().is_none() {
+        return false;
+    }
+    let Some(argument) = arguments.next() else {
+        return false;
+    };
+    arguments.next().is_none() && argument.as_ref().to_str() == Some("--agent-launch")
+}
+
+pub fn is_background_launch<S: AsRef<OsStr>>(arguments: impl IntoIterator<Item = S>) -> bool {
+    let collected: Vec<_> = arguments
+        .into_iter()
+        .map(|value| value.as_ref().to_owned())
+        .collect();
+    is_connection_launch(&collected) || is_agent_launch(&collected)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_connection_launch, InitialConnection};
+    use super::{is_agent_launch, is_background_launch, is_connection_launch, InitialConnection};
 
     fn connection() -> String {
         format!(
@@ -140,9 +187,19 @@ mod tests {
         assert!(is_connection_launch(["pet.exe", url.as_str()]));
         assert!(is_connection_launch([
             "pet.exe",
+            url.replace("dsh-inochi2d-pet:", "starlite:").as_str()
+        ]));
+        assert!(is_connection_launch([
+            "pet.exe",
             url.replace("connect?", "connect/?").as_str()
         ]));
         assert!(!is_connection_launch(["pet.exe", url.as_str(), "--extra"]));
+        assert!(is_agent_launch(["pet.exe", "--agent-launch"]));
+        assert!(is_background_launch(["pet.exe", "--agent-launch"]));
+        assert!(!is_agent_launch(["pet.exe", "--agent-launch", "--extra"]));
+        let agent_state = InitialConnection::from_arguments(["pet.exe", "--agent-launch"]);
+        assert_eq!(agent_state.launch_mode(), "agent");
+        assert!(agent_state.first_url().is_none());
     }
 
     #[test]

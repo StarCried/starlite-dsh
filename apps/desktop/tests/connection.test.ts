@@ -146,7 +146,7 @@ describe("single Host ownership",()=>{
     let stream!:ReadableStreamDefaultController<Uint8Array>;
     const body=new ReadableStream<Uint8Array>({start(controller){stream=controller;}});
     const request=vi.fn<typeof fetch>(async()=>new Response(body,{headers:{"Content-Type":"text/event-stream"}}));
-    const callbacks={onSnapshot:vi.fn(),onConnected:vi.fn(),onDisconnected:vi.fn(),onConflict:vi.fn()};
+    const callbacks={onSnapshot:vi.fn(),onConnected:vi.fn(),onDisconnected:vi.fn(),onHostStopped:vi.fn(),onConflict:vi.fn()};
     const connection=new StatusConnection(callbacks,request);
     const frame=(sequence:number)=>stream.enqueue(new TextEncoder().encode(`event: snapshot\ndata: {"protocolVersion":1,"sequence":${sequence},"emittedAt":1,"state":"working","bubble":{"kind":"response","text":"Original Host"}}\n\n`));
     return {connection,callbacks,request,frame,get stream(){return stream;}};
@@ -184,6 +184,7 @@ describe("single Host ownership",()=>{
     try{
       test.stream.error(Error("temporary disconnection"));
       await vi.waitFor(()=>expect(test.callbacks.onDisconnected).toHaveBeenCalledOnce());
+      expect(test.callbacks.onHostStopped).not.toHaveBeenCalled();
       expect(test.connection.connect(other)).toBe("conflict");expect(test.callbacks.onConflict).not.toHaveBeenCalled();
       expect(test.connection.connect(CONNECTION_URL)).toBe("unchanged");
       test.connection.stop();
@@ -257,6 +258,7 @@ describe("single Host ownership",()=>{
       expect(test.callbacks.onConnected).toHaveBeenCalledTimes(2);
       expect(test.request.mock.calls.at(-1)![0]).toBe("http://127.0.0.1:45679/v1/events");
       expect(test.request.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+      expect(test.callbacks.onHostStopped).not.toHaveBeenCalled();
       expect(test.connection.connectPending()).toBe(false);
       expect(test.connection.connect(CONNECTION_URL)).toBe("unchanged");
     } finally {test.connection.stop();vi.useRealTimers();}
@@ -268,6 +270,7 @@ describe("single Host ownership",()=>{
       test.connection.connect(CONNECTION_URL);await vi.advanceTimersByTimeAsync(0);
       test.stream.enqueue(new TextEncoder().encode('event: host-stopped\ndata: {"force":true}\n\n'));await vi.advanceTimersByTimeAsync(0);
       expect(test.callbacks.onDisconnected).toHaveBeenCalledOnce();
+      expect(test.callbacks.onHostStopped).not.toHaveBeenCalled();
       expect(test.connection.connect(other)).toBe("conflict");
       expect(test.connection.connect(CONNECTION_URL)).toBe("unchanged");
       expect(test.request).toHaveBeenCalledOnce();
@@ -282,6 +285,20 @@ describe("single Host ownership",()=>{
       test.stream.enqueue(new TextEncoder().encode('event: host-stopped\ndata: {}\n\n'));await vi.advanceTimersByTimeAsync(0);
       expect(test.callbacks.onDisconnected).toHaveBeenCalledOnce();
       expect(test.request).toHaveBeenCalledOnce();expect(test.connection.connectPending()).toBe(false);
+    } finally {test.connection.stop();vi.useRealTimers();}
+  });
+
+  it("requests immediate exit only for a valid terminal frame without a successor",async()=>{
+    vi.useFakeTimers();const test=fixture();
+    try {
+      test.connection.connect(CONNECTION_URL);await vi.advanceTimersByTimeAsync(0);
+      test.stream.enqueue(new TextEncoder().encode('event: host-stopped\ndata: {}\n\n'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(test.callbacks.onDisconnected).toHaveBeenCalledOnce();
+      expect(test.callbacks.onHostStopped).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(test.request).toHaveBeenCalledOnce();
+      expect(test.callbacks.onHostStopped).toHaveBeenCalledOnce();
     } finally {test.connection.stop();vi.useRealTimers();}
   });
 

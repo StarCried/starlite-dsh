@@ -20,11 +20,12 @@ function snapshot(state: PetSnapshot["state"], text?: string): PetSnapshot {
 }
 
 describe("bubble rendering", () => {
-  it("uses textContent and hides idle", () => {
+  it("uses textContent, renders centered agent icon, and hides idle", () => {
     const output = element();
     renderBubble(output, snapshot("completed", "<img src=x onerror=alert(1)>"), false,"detailed");
     expect(output.querySelector(".bubble-content")?.textContent).toBe("<img src=x onerror=alert(1)>");
-    expect(output.firstElementChild?.textContent).toBe("DSH 会话");
+    expect(output.querySelector(".bubble-title [data-agent-icon='dsh']")?.getAttribute("aria-label")).toBe("DSH");
+    expect(output.querySelector(".bubble-title")?.getAttribute("data-icon-only")).toBe("true");
     expect(output.hidden).toBe(false);
     expect(output.dataset.bubbleKind).toBe("response");
     expect(output.querySelector("img")).toBeNull();
@@ -34,10 +35,12 @@ describe("bubble rendering", () => {
     expect(output.dataset.bubbleKind).toBeUndefined();
   });
 
-  it("replaces streamed text in privacy mode", () => {
+  it("replaces streamed text in privacy mode and shows icon-only header", () => {
     const output = element();
-    renderBubble(output, snapshot("thinking", "sensitive model-visible text"), true);
-    expect(output.textContent).toBe("DSH思考中");
+    renderBubble(output, {...snapshot("thinking", "sensitive model-visible text"), session: {ref: "123e4567-e89b-42d3-a456-426614174000", title: "Secret chat"}}, true);
+    expect(output.querySelector(".bubble-title [data-agent-icon='dsh']")).not.toBeNull();
+    expect(output.querySelector(".bubble-title-text")).toBeNull();
+    expect(output.textContent).toBe("思考中");
     expect(output.dataset.bubbleKind).toBe("notice");
   });
 

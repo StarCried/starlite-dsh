@@ -11,7 +11,6 @@ export interface PetQuickSettingsActions {
   hide():Promise<void>;
   restorePosition():Promise<void>;
   openSettings():Promise<void>;
-  openDsh():Promise<void>;
   selectModel(id:string):Promise<void>;
   controlOwner?():string|undefined;
   releaseControl?():Promise<void>;
@@ -35,16 +34,15 @@ export function petQuickSettings(actions:PetQuickSettingsActions,close:()=>void)
     {id:"display",label:t("显示"),items:display},
     {id:"interaction",label:t("互动"),items:[
       {id:"pointer",kind:"toggle",label:t("光标跟随"),value:p.pointerEnabled!==false,onChange:pointerEnabled=>actions.patch({pointerEnabled})},
-      {id:"bubbles",kind:"toggle",label:t("显示气泡"),value:p.bubblesVisible!==false,description:t("关闭后保留动画；输入题请在 DSH 中回答。"),onChange:bubblesVisible=>actions.patch({bubblesVisible})},
+      {id:"bubbles",kind:"toggle",label:t("显示气泡"),value:p.bubblesVisible!==false,description:t("关闭后保留动画；输入题请在对应 Agent 中回答。"),onChange:bubblesVisible=>actions.patch({bubblesVisible})},
       {id:"pause",kind:"toggle",label:t("暂停动画"),value:ui.paused,onChange:actions.pause},
       {id:"hide",kind:"action",label:t("暂时隐藏"),description:t("从 StarLite 托盘菜单恢复。"),onAction:run(actions.hide)},
     ]},
-    {id:"work",label:"DSH",items:[
+    {id:"work",label:"Agent",items:[
       {id:"bubble-mode",kind:"select",label:t("工作气泡"),value:p.bubbleMode,disabled:p.bubblesVisible===false,options:[{value:"compact",label:t("精简")},{value:"detailed",label:t("详细")}],onChange:value=>actions.patch({bubbleMode:value==="detailed"?"detailed":"compact"})},
       {id:"privacy",kind:"toggle",label:t("隐藏会话内容"),value:p.privacyMode,onChange:privacyMode=>actions.patch({privacyMode})},
       {id:"session-control",kind:"toggle",label:t("允许会话控制角色"),value:p.sessionControlEnabled===true,description:t("会话可临时播放动作、显示气泡和调整位置；你的操作始终优先。"),onChange:sessionControlEnabled=>actions.patch({sessionControlEnabled})},
       ...(actions.controlOwner?.()?[{id:"release-control",kind:"action" as const,label:t("退出会话接管"),description:actions.controlOwner()!,onAction:run(async()=>{await actions.releaseControl?.();})}]:[]),
-      {id:"open-dsh",kind:"action",label:t("打开当前会话 / DSH"),onAction:run(actions.openDsh)},
       {id:"settings",kind:"action",label:t("更多设置 · 模型与许可"),onAction:run(actions.openSettings)},
     ]},
   ]};

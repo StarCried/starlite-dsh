@@ -21,6 +21,8 @@ export interface ConnectionCallbacks {
   onSnapshot(snapshot: PetSnapshot): void;
   onConnected(): void;
   onDisconnected(): void;
+  /** The current Host ended normally, with no queued successor. */
+  onHostStopped?(): void;
   onConflict?(): void;
   onControl?(frame:ControlFrame):void;
 }
@@ -193,7 +195,10 @@ export class StatusConnection {
           this.#retiredDescriptor = descriptor;
           const releasedRun = this.#run;
           this.#callbacks.onDisconnected();
-          if (pending && releasedRun === this.#run) this.#start(pending);
+          if (releasedRun === this.#run) {
+            if (pending) this.#start(pending);
+            else this.#callbacks.onHostStopped?.();
+          }
           return;
         }
       } catch {

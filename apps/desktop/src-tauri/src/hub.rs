@@ -177,6 +177,12 @@ struct ControlResult {
     reason: Option<String>,
 }
 
+#[derive(Clone, Default)]
+struct ProcessFocusHints {
+    ancestor_pids: Vec<u32>,
+    app_exes: Vec<String>,
+}
+
 #[derive(Clone)]
 struct HubSourceRecord {
     source_id: String,
@@ -185,6 +191,7 @@ struct HubSourceRecord {
     persistent: bool,
     pid: Option<u32>,
     window_pid: Option<u32>,
+    focus_hints: ProcessFocusHints,
     session_title: Option<String>,
     last_seen: Instant,
     ttl: Duration,
@@ -439,30 +446,27 @@ impl HubServer {
     }
 
     pub fn focus_source(&self, source_id: &str) -> Result<(), String> {
-        let target_pids: Vec<u32> = {
+        let (agent, hints) = {
             let Ok(inner) = self.inner.lock() else {
                 return Err("hub unavailable".into());
             };
             let Some(source) = inner.sources.get(source_id) else {
                 return Err("source not found".into());
             };
-            let mut pids = Vec::new();
+            let mut seeds = Vec::new();
             if let Some(pid) = source.window_pid {
-                pids.push(pid);
+                seeds.push(pid);
             }
             if let Some(pid) = source.pid {
-                if !pids.contains(&pid) {
-                    pids.push(pid);
+                if !seeds.contains(&pid) {
+                    seeds.push(pid);
                 }
             }
-            pids
+            let live_hints = resolve_focus_hints(&seeds);
+            let merged = merge_focus_hints(live_hints, &source.focus_hints);
+            (source.agent.clone(), merged)
         };
-        for pid in target_pids {
-            if focus_process_window(pid).is_ok() {
-                return Ok(());
-            }
-        }
-        Err("no visible window found for source".into())
+        focus_agent_window(&hints, &agent)
     }
 
     fn release_lease_locked(&self, reason: &str) -> Vec<Value> {
@@ -517,6 +521,8 @@ impl HubServer {
         let window_pid = parse_optional_pid(row, "windowPid")?;
         let session_title = parse_optional_text_field(row, "sessionTitle", 120)?;
         let can_focus = window_pid.or(pid).is_some();
+        let focus_seeds: Vec<u32> = [window_pid, pid].into_iter().flatten().collect();
+        let focus_hints = resolve_focus_hints(&focus_seeds);
 
         {
             let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
@@ -529,6 +535,7 @@ impl HubServer {
                     persistent,
                     pid,
                     window_pid,
+                    focus_hints,
                     session_title: session_title.clone(),
                     last_seen: Instant::now(),
                     ttl: if persistent {
@@ -665,12 +672,19 @@ impl HubServer {
             }
         };
 
+        let fresh_seeds: Vec<u32> = [window_pid, pid].into_iter().flatten().collect();
+        let fresh_hints = resolve_focus_hints(&fresh_seeds);
+
         let (persistent, can_focus, activity_frame) = {
             let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
             let existing = inner.sources.get(&source_id);
             let persistent = persistent_opt.unwrap_or_else(|| existing.is_some_and(|s| s.persistent));
             let merged_pid = pid.or_else(|| existing.and_then(|s| s.pid));
             let merged_window_pid = window_pid.or_else(|| existing.and_then(|s| s.window_pid));
+            let merged_hints = match existing {
+                Some(prev) => merge_focus_hints(fresh_hints, &prev.focus_hints),
+                None => fresh_hints,
+            };
             let merged_title = session_title
                 .clone()
                 .or_else(|| existing.and_then(|s| s.session_title.clone()));
@@ -689,6 +703,7 @@ impl HubServer {
                     persistent,
                     pid: merged_pid,
                     window_pid: merged_window_pid,
+                    focus_hints: merged_hints,
                     session_title: merged_title,
                     last_seen: Instant::now(),
                     ttl: merged_ttl,
@@ -1745,57 +1760,266 @@ fn is_pid_alive(_pid: u32) -> bool {
     true
 }
 
+const SYSTEM_ANCESTOR_EXES: &[&str] = &[
+    "explorer.exe",
+    "services.exe",
+    "wininit.exe",
+    "svchost.exe",
+    "smss.exe",
+    "csrss.exe",
+    "lsass.exe",
+    "system",
+    "runtimebroker.exe",
+];
+
+const NON_GUI_HELPER_EXES: &[&str] = &[
+    "node.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "conhost.exe",
+    "language_server.exe",
+    "codex.exe",
+    "wsl.exe",
+    "wslhost.exe",
+];
+
+fn collect_ancestor_chain(
+    start_pids: &[u32],
+    table: &HashMap<u32, (u32, String)>,
+) -> ProcessFocusHints {
+    let mut ancestor_pids = Vec::new();
+    let mut app_exes = Vec::new();
+    for &seed in start_pids {
+        let mut current = seed;
+        let mut hops = 0usize;
+        while current != 0 && current != 4 && hops < 12 {
+            hops += 1;
+            let Some((parent_pid, exe)) = table.get(&current) else {
+                if !ancestor_pids.contains(&current) {
+                    ancestor_pids.push(current);
+                }
+                break;
+            };
+            if SYSTEM_ANCESTOR_EXES.contains(&exe.as_str()) {
+                break;
+            }
+            if !ancestor_pids.contains(&current) {
+                ancestor_pids.push(current);
+            }
+            if !exe.is_empty()
+                && !NON_GUI_HELPER_EXES.contains(&exe.as_str())
+                && !app_exes.contains(exe)
+            {
+                app_exes.push(exe.clone());
+            }
+            if *parent_pid == current {
+                break;
+            }
+            current = *parent_pid;
+        }
+    }
+    ProcessFocusHints {
+        ancestor_pids,
+        app_exes,
+    }
+}
+
+fn merge_focus_hints(
+    primary: ProcessFocusHints,
+    fallback: &ProcessFocusHints,
+) -> ProcessFocusHints {
+    let mut ancestor_pids = primary.ancestor_pids;
+    for &pid in &fallback.ancestor_pids {
+        if !ancestor_pids.contains(&pid) {
+            ancestor_pids.push(pid);
+        }
+    }
+    let mut app_exes = primary.app_exes;
+    for exe in &fallback.app_exes {
+        if !app_exes.contains(exe) {
+            app_exes.push(exe.clone());
+        }
+    }
+    ProcessFocusHints {
+        ancestor_pids,
+        app_exes,
+    }
+}
+
+fn known_agent_fallback_exes(agent: &str) -> &'static [&'static str] {
+    match agent {
+        "codex" => &["chatgpt.exe", "codex.exe"],
+        "antigravity" => &["antigravity.exe"],
+        _ => &[],
+    }
+}
+
 #[cfg(windows)]
-fn focus_process_window(target_pid: u32) -> Result<(), String> {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
+fn snapshot_processes() -> HashMap<u32, (u32, String)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
 
-    struct Search {
-        target_pid: u32,
-        found: HWND,
+    let mut table = HashMap::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return table;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+                table.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
     }
+    table
+}
 
+#[cfg(not(windows))]
+fn snapshot_processes() -> HashMap<u32, (u32, String)> {
+    HashMap::new()
+}
+
+fn resolve_focus_hints(start_pids: &[u32]) -> ProcessFocusHints {
+    if start_pids.is_empty() {
+        return ProcessFocusHints::default();
+    }
+    let table = snapshot_processes();
+    collect_ancestor_chain(start_pids, &table)
+}
+
+#[cfg(windows)]
+fn focus_agent_window(hints: &ProcessFocusHints, agent: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindow,
+        GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER, SW_RESTORE,
+        WS_EX_TOOLWINDOW,
+    };
+
+    let table = snapshot_processes();
+    let live_chain = collect_ancestor_chain(&hints.ancestor_pids, &table);
+    let merged = merge_focus_hints(live_chain, hints);
+
+    // Collect every visible, unowned, titled, non-toolwindow top-level window once.
+    let mut windows: Vec<(u32, HWND)> = Vec::new();
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let search = &mut *(lparam as *mut Search);
+        let windows = &mut *(lparam as *mut Vec<(u32, HWND)>);
         if IsWindowVisible(hwnd) == 0 {
             return 1;
         }
         if !GetWindow(hwnd, GW_OWNER).is_null() {
             return 1;
         }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW) != 0 {
+            return 1;
+        }
+        if GetWindowTextLengthW(hwnd) == 0 {
+            return 1;
+        }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == search.target_pid {
-            search.found = hwnd;
-            return 0;
+        if pid != 0 {
+            windows.push((pid, hwnd));
         }
         1
     }
 
-    let mut search = Search {
-        target_pid,
-        found: std::ptr::null_mut(),
-    };
     unsafe {
-        EnumWindows(Some(enum_proc), &mut search as *mut Search as LPARAM);
-        if search.found.is_null() {
-            return Err("no matching window".into());
-        }
-        if IsIconic(search.found) != 0 {
-            ShowWindow(search.found, SW_RESTORE);
-        }
-        if SetForegroundWindow(search.found) == 0 {
-            return Err("could not focus window".into());
+        EnumWindows(Some(enum_proc), &mut windows as *mut Vec<(u32, HWND)> as LPARAM);
+    }
+
+    // Pass 1: exact ancestor process chain (closest ancestor wins).
+    let mut chosen: Option<(u32, HWND)> = merged
+        .ancestor_pids
+        .iter()
+        .find_map(|&pid| windows.iter().find(|(w_pid, _)| *w_pid == pid).copied());
+
+    // Pass 2: sibling processes sharing an ancestor GUI app executable (e.g. Electron main window).
+    if chosen.is_none() {
+        for exe in &merged.app_exes {
+            if let Some(found) = windows
+                .iter()
+                .find(|(w_pid, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
+                .copied()
+            {
+                chosen = Some(found);
+                break;
+            }
         }
     }
-    Ok(())
+
+    // Pass 3: known desktop host executable fallback when transient hook parents already exited.
+    if chosen.is_none() {
+        for &exe in known_agent_fallback_exes(agent) {
+            if let Some(found) = windows
+                .iter()
+                .find(|(w_pid, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
+                .copied()
+            {
+                chosen = Some(found);
+                break;
+            }
+        }
+    }
+
+    let Some((target_pid, hwnd)) = chosen else {
+        return Err("no matching window".into());
+    };
+
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        AllowSetForegroundWindow(target_pid);
+        BringWindowToTop(hwnd);
+        if SetForegroundWindow(hwnd) != 0 {
+            return Ok(());
+        }
+        // Fallback when Windows foreground lock blocks direct activation:
+        // temporarily attach to the current foreground window's input thread.
+        let fg = GetForegroundWindow();
+        let current_tid = GetCurrentThreadId();
+        let fg_tid = if fg.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        };
+        if fg_tid != 0 && fg_tid != current_tid {
+            let attached = AttachThreadInput(fg_tid, current_tid, 1) != 0;
+            BringWindowToTop(hwnd);
+            let focused = SetForegroundWindow(hwnd) != 0;
+            if attached {
+                AttachThreadInput(fg_tid, current_tid, 0);
+            }
+            if focused {
+                return Ok(());
+            }
+        }
+    }
+    Err("could not focus window".into())
 }
 
 #[cfg(not(windows))]
-fn focus_process_window(_target_pid: u32) -> Result<(), String> {
+fn focus_agent_window(_hints: &ProcessFocusHints, _agent: &str) -> Result<(), String> {
     Err("window focus requires Windows".into())
 }
 
@@ -2128,5 +2352,29 @@ mod tests {
         stop_acker.store(true, Ordering::Relaxed);
         let _ = ack_thread.join();
         server.stop();
+    }
+
+    #[test]
+    fn ancestor_chain_walks_codex_and_antigravity_trees_and_stops_before_explorer() {
+        let mut table = HashMap::new();
+        // Codex tree: node(14856) -> codex(7888) -> chatgpt(42588) -> chatgpt(36584) -> explorer(11624)
+        table.insert(14856, (7888, "node.exe".into()));
+        table.insert(7888, (42588, "codex.exe".into()));
+        table.insert(42588, (36584, "chatgpt.exe".into()));
+        table.insert(36584, (11624, "chatgpt.exe".into()));
+        table.insert(11624, (1000, "explorer.exe".into()));
+
+        let codex = collect_ancestor_chain(&[7888, 14856], &table);
+        assert_eq!(codex.ancestor_pids, vec![7888, 42588, 36584, 14856]);
+        assert_eq!(codex.app_exes, vec!["chatgpt.exe".to_owned()]);
+
+        // Antigravity tree: node(38680) -> language_server(36576) -> antigravity(24044) -> explorer(11624)
+        table.insert(38680, (36576, "node.exe".into()));
+        table.insert(36576, (24044, "language_server.exe".into()));
+        table.insert(24044, (11624, "antigravity.exe".into()));
+
+        let ag = collect_ancestor_chain(&[36576, 38680], &table);
+        assert_eq!(ag.ancestor_pids, vec![36576, 24044, 38680]);
+        assert_eq!(ag.app_exes, vec!["antigravity.exe".to_owned()]);
     }
 }

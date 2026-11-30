@@ -1,0 +1,10 @@
+{
+  "name": "starlite",
+  "author": {
+    "name": "StarCried"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/StarCried/starlite-dsh"
+  }
+}

@@ -1,0 +1,209 @@
+import { createServer } from "node:http";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  STARLITE_MCP_TOOLS,
+  StarLiteHubClient,
+  runMcpStdio,
+  sanitizedLaunchEnv,
+} from "../src/index.js";
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) {
+    await fn();
+  }
+});
+
+async function startMockHub() {
+  const token = "a".repeat(43);
+  const requests: Array<{ method: string; path: string; body: Record<string, unknown> | undefined }> = [];
+  const server = createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (req.method === "GET" && path === "/v1/health") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on("data", chunk => chunks.push(Buffer.from(chunk)));
+    req.on("end", () => {
+      const body = chunks.length
+        ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>)
+        : undefined;
+      requests.push({ method: req.method ?? "", path, body });
+      if (path === "/v1/control/inspect") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            enabled: true,
+            available: true,
+            controlledBySelf: false,
+            busy: false,
+            leaseMs: 300_000,
+            model: { title: "Weiguang", animations: [{ name: "HappyWave", durationMs: 1500 }] },
+            preferences: { bubblesVisible: true, pointerEnabled: true, scale: 1 },
+          }),
+        );
+        return;
+      }
+      if (path === "/v1/control/command") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "completed" }));
+        return;
+      }
+      res.writeHead(204);
+      res.end();
+    });
+  });
+
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("mock hub failed to listen");
+  const dir = await mkdtemp(join(tmpdir(), "starlite-bridge-test-"));
+  const hubFile = join(dir, "hub.json");
+
+  cleanups.push(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const writeDescriptor = async () => {
+    await writeFile(
+      hubFile,
+      JSON.stringify({
+        protocolVersion: 1,
+        port: address.port,
+        token,
+        pid: process.pid,
+        startedAt: Date.now(),
+      }),
+    );
+  };
+
+  return { port: address.port, token, hubFile, requests, writeDescriptor };
+}
+
+describe("agent-bridge MCP stdio and lazy launch", () => {
+  it("lazy-spawns desktop on startup, serves MCP tools over stdio, and unregisters on EOF", async () => {
+    const hub = await startMockHub();
+    const fakeExe = join(hub.hubFile, "..", "starlite.exe");
+    await writeFile(fakeExe, "stub");
+
+    const spawnDesktop = vi.fn(async () => {
+      await hub.writeDescriptor();
+    });
+    const client = new StarLiteHubClient({
+      hubFile: hub.hubFile,
+      executable: fakeExe,
+      spawnDesktop,
+    });
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const lines: Array<Record<string, unknown>> = [];
+    let buffer = "";
+    output.on("data", chunk => {
+      buffer += chunk.toString("utf8");
+      while (buffer.includes("\n")) {
+        const idx = buffer.indexOf("\n");
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (line) lines.push(JSON.parse(line) as Record<string, unknown>);
+      }
+    });
+
+    const runPromise = runMcpStdio(client, { agent: "codex", sessionTitle: "starlite-dsh" }, input, output);
+
+    const send = (msg: Record<string, unknown>) => input.write(`${JSON.stringify(msg)}\n`);
+    send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } });
+    send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "starlite_inspect", arguments: {} } });
+    send({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "starlite_control", arguments: { action: "acquire" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "starlite_perform", arguments: { animation: "HappyWave", text: "Hi!", durationMs: 3000 } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "starlite_stage", arguments: { scale: 1.2, position: { x: 0.4, y: 0.6 } } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "starlite_perform", arguments: { durationMs: 5000 } },
+    });
+
+    await vi.waitFor(() => expect(lines).toHaveLength(7));
+    input.end();
+    await runPromise;
+
+    expect(spawnDesktop).toHaveBeenCalledTimes(1);
+    expect((lines[0]!.result as Record<string, unknown>).protocolVersion).toBe("2025-03-26");
+    expect((lines[1]!.result as { tools: unknown[] }).tools).toHaveLength(STARLITE_MCP_TOOLS.length);
+
+    const inspectText = ((lines[2]!.result as { content: Array<{ text: string }> }).content[0]!).text;
+    expect(JSON.parse(inspectText)).toMatchObject({ enabled: true, available: true });
+
+    const invalidResult = lines[6]!.result as { isError?: boolean };
+    expect(invalidResult.isError).toBe(true);
+
+    const paths = hub.requests.map(r => r.path);
+    expect(paths[0]).toBe("/v1/source/register");
+    expect(paths).toContain("/v1/control/inspect");
+    expect(paths).toContain("/v1/control/command");
+    expect(paths.at(-1)).toBe("/v1/source/unregister");
+  });
+
+  it("fails open cleanly when StarLite desktop is unavailable and strips secret env vars on spawn", async () => {
+    const env = sanitizedLaunchEnv({
+      PATH: "C:\\Windows\\System32",
+      OPENAI_API_KEY: "sk-secret",
+      DEEPSEEK_API_KEY: "sk-secret-2",
+      LOCALAPPDATA: "C:\\Users\\PC\\AppData\\Local",
+    });
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.DEEPSEEK_API_KEY).toBeUndefined();
+    expect(env.LOCALAPPDATA).toBe("C:\\Users\\PC\\AppData\\Local");
+
+    const client = new StarLiteHubClient({ hubFile: "Z:\\nonexistent\\hub.json" });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const lines: Array<Record<string, unknown>> = [];
+    output.on("data", chunk => {
+      for (const line of chunk.toString("utf8").split("\n")) {
+        if (line.trim()) lines.push(JSON.parse(line) as Record<string, unknown>);
+      }
+    });
+    const runPromise = runMcpStdio(client, { agent: "antigravity", autoLaunch: false }, input, output);
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "starlite_inspect", arguments: {} } })}\n`);
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    input.end();
+    await runPromise;
+
+    const payload = JSON.parse(
+      ((lines[0]!.result as { content: Array<{ text: string }> }).content[0]!).text,
+    ) as Record<string, unknown>;
+    expect(payload).toMatchObject({ enabled: false, available: false, reason: "unavailable" });
+  });
+});

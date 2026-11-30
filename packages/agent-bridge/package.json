@@ -1,0 +1,22 @@
+{
+  "name": "@starcried/starlite-agent-bridge",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "license": "BSD-2-Clause",
+  "description": "Universal local MCP server and lifecycle hook bridge for the StarLite Windows desktop companion.",
+  "main": "./dist/index.js",
+  "bin": {
+    "starlite-bridge": "./dist/cli.js"
+  },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@starcried/starlite-dsh-protocol": "workspace:*"
+  }
+}

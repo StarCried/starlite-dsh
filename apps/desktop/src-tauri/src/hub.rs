@@ -246,22 +246,32 @@ pub struct HubServer {
     emitter: Arc<dyn HubEmitter>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentIconAsset {
+    pub dark_url: String,
+    pub light_url: String,
+}
+
 #[derive(Default)]
-pub struct HubState(Mutex<Option<Arc<HubServer>>>);
+pub struct HubState {
+    server: Mutex<Option<Arc<HubServer>>>,
+    icons: Mutex<HashMap<String, AgentIconAsset>>,
+}
 
 impl HubState {
     pub fn start(&self, app: &AppHandle) -> Result<(), String> {
         let descriptor_path = resolve_hub_descriptor_path(app)?;
         let emitter: Arc<dyn HubEmitter> = Arc::new(TauriEmitter(app.clone()));
         let server = HubServer::start(Some(descriptor_path), emitter)?;
-        if let Ok(mut slot) = self.0.lock() {
+        if let Ok(mut slot) = self.server.lock() {
             *slot = Some(server);
         }
         Ok(())
     }
 
     pub fn shutdown(&self) {
-        if let Ok(mut slot) = self.0.lock() {
+        if let Ok(mut slot) = self.server.lock() {
             if let Some(server) = slot.take() {
                 server.stop();
             }
@@ -269,7 +279,7 @@ impl HubState {
     }
 
     fn current(&self) -> Option<Arc<HubServer>> {
-        self.0.lock().ok().and_then(|slot| slot.clone())
+        self.server.lock().ok().and_then(|slot| slot.clone())
     }
 }
 
@@ -2065,6 +2075,474 @@ pub fn hub_focus_source(app: AppHandle, source_id: String) -> Result<(), String>
     server.focus_source(&source_id)
 }
 
+#[tauri::command]
+pub fn get_foreground_agent_ids(app: AppHandle) -> Vec<String> {
+    let sources: Vec<(String, ProcessFocusHints)> = app
+        .state::<HubState>()
+        .current()
+        .and_then(|server| {
+            server.inner.lock().ok().map(|inner| {
+                inner
+                    .sources
+                    .values()
+                    .map(|s| (s.agent.clone(), s.focus_hints.clone()))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    detect_foreground_agents(&sources)
+}
+
+#[tauri::command]
+pub fn get_agent_icons(app: AppHandle, agents: Vec<String>) -> HashMap<String, AgentIconAsset> {
+    let hub_state = app.state::<HubState>();
+    let mut result = HashMap::new();
+    let mut missing = Vec::new();
+    if let Ok(cache) = hub_state.icons.lock() {
+        for id in &agents {
+            if let Some(asset) = cache.get(id) {
+                result.insert(id.clone(), asset.clone());
+            } else if id.len() <= 32 {
+                missing.push(id.clone());
+            }
+        }
+    }
+    if missing.is_empty() {
+        return result;
+    }
+    let sources: Vec<(String, ProcessFocusHints)> = hub_state
+        .current()
+        .and_then(|server| {
+            server.inner.lock().ok().map(|inner| {
+                inner
+                    .sources
+                    .values()
+                    .map(|s| (s.agent.clone(), s.focus_hints.clone()))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let resolved = resolve_agent_icon_assets(&missing, &sources);
+    if let Ok(mut cache) = hub_state.icons.lock() {
+        for (id, asset) in resolved {
+            cache.insert(id.clone(), asset.clone());
+            result.insert(id, asset);
+        }
+    }
+    result
+}
+
+#[cfg(windows)]
+fn detect_foreground_agents(sources: &[(String, ProcessFocusHints)]) -> Vec<String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+
+    let fg_pid = unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return Vec::new();
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(fg, &mut pid);
+        pid
+    };
+    if fg_pid == 0 {
+        return Vec::new();
+    }
+    let table = snapshot_processes();
+    let fg_exe = table
+        .get(&fg_pid)
+        .map(|(_, exe)| exe.as_str())
+        .unwrap_or("");
+
+    let mut matched = Vec::new();
+    let mut push = |id: &str| {
+        if !matched.iter().any(|existing| existing == id) {
+            matched.push(id.to_owned());
+        }
+    };
+
+    if matches!(fg_exe, "deepseek harness.exe" | "dsh.exe") {
+        push("dsh");
+    }
+    if matches!(fg_exe, "chatgpt.exe" | "codex.exe") {
+        push("codex");
+    }
+    if fg_exe == "antigravity.exe" {
+        push("antigravity");
+    }
+
+    for (agent, hints) in sources {
+        if hints.ancestor_pids.contains(&fg_pid)
+            || (!fg_exe.is_empty() && hints.app_exes.iter().any(|e| e == fg_exe))
+            || (!fg_exe.is_empty() && known_agent_fallback_exes(agent).contains(&fg_exe))
+        {
+            push(agent);
+        }
+    }
+    matched
+}
+
+#[cfg(not(windows))]
+fn detect_foreground_agents(_sources: &[(String, ProcessFocusHints)]) -> Vec<String> {
+    Vec::new()
+}
+
+fn standard_base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn wrap_bgra_as_ico(width: u8, height: u8, bgra_bottom_up: &[u8]) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let mask_row_bytes = (w.div_ceil(32)) * 4;
+    let mask_len = mask_row_bytes * h;
+    let dib_size = 40 + bgra_bottom_up.len() + mask_len;
+    let mut ico = Vec::with_capacity(22 + dib_size);
+    // ICONDIR (6 bytes)
+    ico.extend_from_slice(&0u16.to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    // ICONDIRENTRY (16 bytes)
+    ico.push(width);
+    ico.push(height);
+    ico.push(0);
+    ico.push(0);
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    ico.extend_from_slice(&32u16.to_le_bytes());
+    ico.extend_from_slice(&(dib_size as u32).to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes());
+    // BITMAPINFOHEADER (40 bytes; height doubled per ICO spec for XOR+AND masks)
+    ico.extend_from_slice(&40u32.to_le_bytes());
+    ico.extend_from_slice(&(w as i32).to_le_bytes());
+    ico.extend_from_slice(&((h as i32) * 2).to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
+    ico.extend_from_slice(&32u16.to_le_bytes());
+    ico.extend_from_slice(&0u32.to_le_bytes());
+    ico.extend_from_slice(&(bgra_bottom_up.len() as u32).to_le_bytes());
+    ico.extend_from_slice(&0i32.to_le_bytes());
+    ico.extend_from_slice(&0i32.to_le_bytes());
+    ico.extend_from_slice(&0u32.to_le_bytes());
+    ico.extend_from_slice(&0u32.to_le_bytes());
+    ico.extend_from_slice(bgra_bottom_up);
+    ico.resize(22 + dib_size, 0u8);
+    ico
+}
+
+fn png_file_to_data_url(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() < 24 || meta.len() > 512 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some(format!("data:image/png;base64,{}", standard_base64_encode(&bytes)))
+}
+
+#[cfg(windows)]
+fn resolve_agent_icon_assets(
+    agents: &[String],
+    sources: &[(String, ProcessFocusHints)],
+) -> HashMap<String, AgentIconAsset> {
+    let table = snapshot_processes();
+    let mut out = HashMap::new();
+    for agent in agents {
+        if let Some(asset) = resolve_single_agent_icon(agent, sources, &table) {
+            out.insert(agent.clone(), asset);
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn resolve_agent_icon_assets(
+    _agents: &[String],
+    _sources: &[(String, ProcessFocusHints)],
+) -> HashMap<String, AgentIconAsset> {
+    HashMap::new()
+}
+
+#[cfg(windows)]
+fn resolve_single_agent_icon(
+    agent: &str,
+    sources: &[(String, ProcessFocusHints)],
+    table: &HashMap<u32, (u32, String)>,
+) -> Option<AgentIconAsset> {
+    // 1. Check live process executable paths first (covers MSIX Codex, Antigravity, custom Agents).
+    let mut candidate_exes: Vec<PathBuf> = Vec::new();
+    for (src_agent, hints) in sources {
+        if src_agent != agent {
+            continue;
+        }
+        for &pid in &hints.ancestor_pids {
+            if let Some( (_, exe_name) ) = table.get(&pid) {
+                if !NON_GUI_HELPER_EXES.contains(&exe_name.as_str()) {
+                    if let Some(path) = query_process_image_path(pid) {
+                        if !candidate_exes.contains(&path) {
+                            candidate_exes.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        for exe_name in &hints.app_exes {
+            for (&pid, (_, name)) in table {
+                if name == exe_name {
+                    if let Some(path) = query_process_image_path(pid) {
+                        if !candidate_exes.contains(&path) {
+                            candidate_exes.push(path);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    for &fallback_name in known_agent_fallback_exes(agent) {
+        for (&pid, (_, name)) in table {
+            if name == fallback_name {
+                if let Some(path) = query_process_image_path(pid) {
+                    if !candidate_exes.contains(&path) {
+                        candidate_exes.push(path);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let programs = PathBuf::from(&local_app_data).join("Programs");
+        if agent == "dsh" {
+            let dsh_png = programs.join("DeepSeek Harness").join("resources").join("icon.png");
+            if let Some(url) = png_file_to_data_url(&dsh_png) {
+                return Some(AgentIconAsset {
+                    dark_url: url.clone(),
+                    light_url: url,
+                });
+            }
+            let dsh_exe = programs.join("DeepSeek Harness").join("DeepSeek Harness.exe");
+            if dsh_exe.is_file() {
+                candidate_exes.push(dsh_exe);
+            }
+        } else if agent == "antigravity" {
+            let ag_exe = programs.join("antigravity").join("Antigravity.exe");
+            if ag_exe.is_file() && !candidate_exes.contains(&ag_exe) {
+                candidate_exes.push(ag_exe);
+            }
+        }
+    }
+
+    for exe_path in &candidate_exes {
+        if let Some(exe_dir) = exe_path.parent() {
+            // Check MSIX `..\assets\` unplated dark/light tile icons (e.g. OpenAI Codex).
+            if let Some(pkg_root) = exe_dir.parent() {
+                let assets_dir = pkg_root.join("assets");
+                if assets_dir.is_dir() {
+                    let dark = png_file_to_data_url(
+                        &assets_dir.join("Square44x44Logo.targetsize-64_altform-unplated.png"),
+                    )
+                    .or_else(|| png_file_to_data_url(&assets_dir.join("Square44x44Logo.png")));
+                    let light = png_file_to_data_url(
+                        &assets_dir.join("Square44x44Logo.targetsize-64_altform-lightunplated.png"),
+                    )
+                    .or_else(|| dark.clone());
+                    if let (Some(dark_url), Some(light_url)) = (dark, light) {
+                        return Some(AgentIconAsset {
+                            dark_url,
+                            light_url,
+                        });
+                    }
+                }
+            }
+            // Check Electron `resources\icon.png`.
+            let electron_png = exe_dir.join("resources").join("icon.png");
+            if let Some(url) = png_file_to_data_url(&electron_png) {
+                return Some(AgentIconAsset {
+                    dark_url: url.clone(),
+                    light_url: url,
+                });
+            }
+        }
+        // Extract 64x64 32-bit alpha application icon directly from the Windows executable.
+        if let Some(url) = extract_exe_icon_data_url(exe_path) {
+            return Some(AgentIconAsset {
+                dark_url: url.clone(),
+                light_url: url,
+            });
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn query_process_image_path(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        if ok == 0 || size == 0 {
+            return None;
+        }
+        Some(PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
+    }
+}
+
+#[cfg(windows)]
+fn extract_exe_icon_data_url(exe_path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Graphics::Gdi::{
+        DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn PrivateExtractIconsW(
+            sz_file_name: *const u16,
+            n_icon_index: i32,
+            cx_icon: i32,
+            cy_icon: i32,
+            phicon: *mut HICON,
+            piconid: *mut u32,
+            n_icons: u32,
+            flags: u32,
+        ) -> u32;
+    }
+
+    const SIZE: usize = 64;
+    let wide: Vec<u16> = exe_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let mut hicon: HICON = std::ptr::null_mut();
+        let mut icon_id: u32 = 0;
+        let extracted = PrivateExtractIconsW(
+            wide.as_ptr(),
+            0,
+            SIZE as i32,
+            SIZE as i32,
+            &mut hicon,
+            &mut icon_id,
+            1,
+            0,
+        );
+        if extracted == 0 || extracted == u32::MAX || hicon.is_null() {
+            return None;
+        }
+
+        let mut info: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(hicon, &mut info) == 0 {
+            DestroyIcon(hicon);
+            return None;
+        }
+
+        let hdc = GetDC(std::ptr::null_mut());
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = SIZE as i32;
+        bmi.bmiHeader.biHeight = SIZE as i32; // bottom-up DIB as required by ICO format
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        let mut pixels = vec![0u8; SIZE * SIZE * 4];
+        let ok = if !hdc.is_null() && !info.hbmColor.is_null() {
+            GetDIBits(
+                hdc,
+                info.hbmColor,
+                0,
+                SIZE as u32,
+                pixels.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+
+        // If the icon uses a legacy 1-bit mask without per-pixel alpha, synthesize opaque alpha
+        // where the mask is 0 so it never renders completely transparent.
+        if ok != 0 && pixels.chunks_exact(4).all(|px| px[3] == 0) && !info.hbmMask.is_null() {
+            let mut mask_pixels = vec![0u8; SIZE * SIZE * 4];
+            if GetDIBits(
+                hdc,
+                info.hbmMask,
+                0,
+                SIZE as u32,
+                mask_pixels.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            ) != 0
+            {
+                for (px, mask) in pixels.chunks_exact_mut(4).zip(mask_pixels.chunks_exact(4)) {
+                    if mask[0] == 0 {
+                        px[3] = 255;
+                    }
+                }
+            }
+        }
+
+        if !hdc.is_null() {
+            ReleaseDC(std::ptr::null_mut(), hdc);
+        }
+        if !info.hbmColor.is_null() {
+            DeleteObject(info.hbmColor as _);
+        }
+        if !info.hbmMask.is_null() {
+            DeleteObject(info.hbmMask as _);
+        }
+        DestroyIcon(hicon);
+
+        if ok == 0 {
+            return None;
+        }
+        let ico = wrap_bgra_as_ico(SIZE as u8, SIZE as u8, &pixels);
+        Some(format!(
+            "data:image/x-icon;base64,{}",
+            standard_base64_encode(&ico)
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2376,5 +2854,26 @@ mod tests {
         let ag = collect_ancestor_chain(&[36576, 38680], &table);
         assert_eq!(ag.ancestor_pids, vec![36576, 24044, 38680]);
         assert_eq!(ag.app_exes, vec!["antigravity.exe".to_owned()]);
+    }
+
+    #[test]
+    fn encodes_valid_ico_data_urls_and_extracts_windows_exe_icon() {
+        assert_eq!(standard_base64_encode(b"StarLite"), "U3RhckxpdGU=");
+        let pixels = vec![255u8; 4 * 4 * 4];
+        let ico = wrap_bgra_as_ico(4, 4, &pixels);
+        assert_eq!(&ico[..6], &[0, 0, 1, 0, 1, 0]);
+        assert_eq!(ico[6], 4);
+        assert_eq!(ico[7], 4);
+
+        #[cfg(windows)]
+        {
+            if let Ok(windir) = std::env::var("WINDIR") {
+                let explorer = PathBuf::from(windir).join("explorer.exe");
+                if explorer.is_file() {
+                    let url = extract_exe_icon_data_url(&explorer).unwrap();
+                    assert!(url.starts_with("data:image/x-icon;base64,"));
+                }
+            }
+        }
     }
 }

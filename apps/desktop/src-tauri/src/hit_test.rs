@@ -118,6 +118,7 @@ pub struct HitTestState {
     mask: Mutex<Option<HitMask>>,
     bubble: Mutex<Option<BubbleRegion>>,
     menu: Mutex<Option<BubbleRegion>>,
+    agent_bar: Mutex<Option<BubbleRegion>>,
     drag: Mutex<Option<DragOrigin>>,
 }
 
@@ -144,6 +145,10 @@ impl HitTestState {
             .menu
             .lock()
             .map_err(|_| "interaction state unavailable")? = None;
+        *self
+            .agent_bar
+            .lock()
+            .map_err(|_| "interaction state unavailable")? = None;
         if let Some(drag) = self
             .drag
             .lock()
@@ -157,7 +162,7 @@ impl HitTestState {
     }
 
     fn controls_contain(&self, x: f64, y: f64, width: u32, height: u32) -> bool {
-        [&self.bubble, &self.menu].iter().any(|region| {
+        [&self.bubble, &self.menu, &self.agent_bar].iter().any(|region| {
             region.lock().is_ok_and(|region| {
                 region
                     .as_ref()
@@ -249,6 +254,27 @@ pub fn set_menu_interaction_region(
         .lock()
         .map_err(|_| "interaction state unavailable")?;
     // A malformed or removed card must never leave an invisible click blocker.
+    *current = None;
+    if let Some(region) = region {
+        region.validate()?;
+        *current = Some(region);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_agent_bar_interaction_region(
+    window: tauri::WebviewWindow,
+    state: tauri::State<HitTestState>,
+    region: Option<BubbleRegion>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("agent bar interaction belongs to the pet window".into());
+    }
+    let mut current = state
+        .agent_bar
+        .lock()
+        .map_err(|_| "interaction state unavailable")?;
     *current = None;
     if let Some(region) = region {
         region.validate()?;
@@ -592,6 +618,17 @@ mod tests {
         *state.menu.lock().unwrap() = None;
         assert!(!state.controls_contain(600.0, 1200.0, 1152, 2408));
         assert!(state.controls_contain(100.0, 100.0, 1152, 2408));
+        *state.agent_bar.lock().unwrap() = Some(BubbleRegion {
+            left: 220.0,
+            top: 260.0,
+            width: 120.0,
+            height: 36.0,
+            viewport_width: 576.0,
+            viewport_height: 1204.0,
+        });
+        // Agent bar captures its own pill without bridging transparent space to bubble or menu.
+        assert!(state.controls_contain(500.0, 550.0, 1152, 2408));
+        assert!(!state.controls_contain(500.0, 420.0, 1152, 2408));
     }
     #[test]
     fn drag_uses_the_original_physical_cursor_and_window_position() {

@@ -5,7 +5,7 @@ import {
   parseControlStage,
   sanitizeBubbleText,
 } from "@starcried/starlite-dsh-protocol";
-import { defaultAgentDisplayName } from "./hook.js";
+import { codexActivityEvents, defaultAgentDisplayName, normalizeHookEvent } from "./hook.js";
 import type { StarLiteHubClient } from "./hub-client.js";
 
 const SERVER_VERSION = "0.2.0";
@@ -85,6 +85,21 @@ export const STARLITE_MCP_TOOLS = [
     },
   },
 ] as const;
+
+const CODEX_ACTIVITY_TOOL = {
+  name: "starlite_activity",
+  description: "Lifecycle hook callback for automatic Codex work bubbles. Invoked by the host; omit from conversational tool calls.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      event: { type: "string", enum: codexActivityEvents },
+      session: { type: "string", minLength: 1, maxLength: 128 },
+      tool: { type: "string", maxLength: 256 },
+    },
+    required: ["event", "session"],
+    additionalProperties: false,
+  },
+} as const;
 
 export interface McpBridgeOptions {
   readonly agent: string;
@@ -183,8 +198,10 @@ export class StarLiteMcpHandler {
         return undefined;
       case "ping":
         return jsonRpcResult(id, {});
-      case "tools/list":
-        return jsonRpcResult(id, { tools: STARLITE_MCP_TOOLS });
+      case "tools/list": {
+        const tools = this.#agent === "codex" ? [...STARLITE_MCP_TOOLS, CODEX_ACTIVITY_TOOL] : STARLITE_MCP_TOOLS;
+        return jsonRpcResult(id, { tools });
+      }
       case "tools/call": {
         const params = asRecord(request.params);
         const name = typeof params?.name === "string" ? params.name : "";
@@ -204,6 +221,9 @@ export class StarLiteMcpHandler {
     name: string,
     args: Record<string, unknown>,
   ): Promise<{ payload: Record<string, unknown>; isError?: boolean }> {
+    if (name === CODEX_ACTIVITY_TOOL.name && this.#agent === "codex") {
+      return this.#reportCodexActivity(args);
+    }
     if (!this.#registered) {
       await this.#register(this.#autoLaunch);
     }
@@ -276,6 +296,38 @@ export class StarLiteMcpHandler {
     }
 
     return { payload: { status: "rejected", reason: "unknown-tool" }, isError: true };
+  }
+
+  async #reportCodexActivity(args: Record<string, unknown>) {
+    const event = codexActivityEvents.find(value => value === args.event);
+    if (
+      !event || typeof args.session !== "string" || !/^[\w.-]{1,128}$/u.test(args.session) ||
+      Object.keys(args).some(key => !["event", "session", "tool"].includes(key)) ||
+      (args.tool !== undefined && (event !== "PreToolUse" || typeof args.tool !== "string" || args.tool.length > 256))
+    ) {
+      return { payload: { status: "rejected", reason: "invalid-arguments" }, isError: true };
+    }
+    const update = normalizeHookEvent(
+      { agent: this.#agent, name: this.#name, event },
+      { session_id: args.session, tool_name: args.tool },
+    );
+    // Each chat reports transient activity independently of the MCP control lease.
+    if (update.shouldUnregister) {
+      await this.#client.unregisterSource(update.sourceId);
+    } else {
+      await this.#client.sendEvent({
+        sourceId: update.sourceId,
+        agent: update.agent,
+        name: update.name,
+        state: update.state,
+        activity: update.activity,
+        persistent: false,
+        ...(update.toolName ? { toolName: update.toolName } : {}),
+        ...(this.#pid ? { pid: this.#pid } : {}),
+        ...(this.#windowPid ? { windowPid: this.#windowPid } : {}),
+      });
+    }
+    return { payload: {} };
   }
 
   async #register(autoLaunch: boolean): Promise<void> {

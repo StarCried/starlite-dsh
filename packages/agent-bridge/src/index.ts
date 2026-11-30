@@ -15,5 +15,6 @@ export {
   antigravityHooksConfig,
   antigravityMcpConfig,
   codexConfigTomlSnippet,
+  codexHooksConfig,
 } from "./snippets.js";
 export type { SnippetOptions } from "./snippets.js";

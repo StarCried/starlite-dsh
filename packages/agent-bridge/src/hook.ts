@@ -20,6 +20,8 @@ export interface HookCliFlags {
   readonly ppid?: number;
 }
 
+export const codexActivityEvents = ["UserPromptSubmit", "PreModelRequest", "PreToolUse", "Stop", "Interrupt"] as const;
+
 export interface NormalizedHookEvent {
   readonly sourceId: string;
   readonly agent: string;
@@ -229,6 +231,7 @@ function mapLifecycleEvent(
       return { state: "idle", activity: "idle", shouldLaunch: false, shouldUnregister: true };
     case "preinvocation":
     case "userpromptsubmit":
+    case "premodelrequest":
     case "turn-started":
     case "turn/start":
     case "thinking":
@@ -286,6 +289,8 @@ function mapLifecycleEvent(
       }
       return { state: "completed", activity: "completed", shouldLaunch: false, shouldUnregister: false };
     }
+    case "interrupt":
+      return { state: "idle", activity: "idle", shouldLaunch: false, shouldUnregister: true };
     case "error":
     case "turn-failed":
       return { state: "error", activity: "error", shouldLaunch: false, shouldUnregister: false };

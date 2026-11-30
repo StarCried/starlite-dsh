@@ -24,3 +24,4 @@
 - Run focused tests and appropriate checks. Do not rerun native builds for prose
   changes or call historical manual checks a fresh full validation.
 - Keep commits focused. Automatically commit after completing a self-contained task or feature (and passing focused checks); if user changes are present in the worktree, confirm with the user before committing them. Pushing still requires explicit authorization.
+- Verify passive Agent work bubbles with host lifecycle events. A successful MCP character performance exercises only explicit control. Generate Codex setup from `starlite-bridge snippet codex`.

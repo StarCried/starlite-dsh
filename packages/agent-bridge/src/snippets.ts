@@ -1,3 +1,5 @@
+import { codexActivityEvents } from "./hook.js";
+
 export interface SnippetOptions {
   readonly cliPath: string;
   readonly nodePath?: string;
@@ -67,12 +69,34 @@ export function agentSetupPrompt(agent: "antigravity" | "codex", options: Snippe
     ].join("\n");
   }
   return [
-    "请帮我在 Codex 中接入 StarLite 桌面角色 MCP（保留我现有的 notify、plugins 和其他 mcp_servers 配置）：",
-    "在 `~/.codex/config.toml` 末尾追加：",
+    "请将 StarLite 合并到 Codex 配置中，保留已有设置和其他钩子，避免重复注册。",
+    "在 `$CODEX_HOME/config.toml` 配置角色互动：",
     "```toml",
     codexConfigTomlSnippet(options),
     "```",
+    "在同目录的 hooks.json 配置自动工作气泡，然后提醒我在 Codex 的 /hooks 中审核 StarLite 钩子：",
+    "```json",
+    JSON.stringify(codexHooksConfig(), null, 2),
+    "```",
   ].join("\n");
+}
+
+export function codexHooksConfig() {
+  return {
+    hooks: Object.fromEntries(codexActivityEvents.map(event => [event, [{
+      hooks: [{
+        type: "mcp_tool",
+        server: "starlite",
+        tool: "starlite_activity",
+        input: {
+          event,
+          session: "${session_id}",
+          ...(event === "PreToolUse" ? { tool: "${tool_name}" } : {}),
+        },
+        timeout: 2,
+      }],
+    }]])),
+  };
 }
 
 function escapeTomlString(value: string): string {

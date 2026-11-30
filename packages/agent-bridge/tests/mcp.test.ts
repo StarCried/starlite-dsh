@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   STARLITE_MCP_TOOLS,
   StarLiteHubClient,
+  StarLiteMcpHandler,
+  codexHooksConfig,
   runMcpStdio,
   sanitizedLaunchEnv,
 } from "../src/index.js";
@@ -160,7 +162,8 @@ describe("agent-bridge MCP stdio and lazy launch", () => {
 
     expect(spawnDesktop).toHaveBeenCalledTimes(1);
     expect((lines[0]!.result as Record<string, unknown>).protocolVersion).toBe("2025-03-26");
-    expect((lines[1]!.result as { tools: unknown[] }).tools).toHaveLength(STARLITE_MCP_TOOLS.length);
+    const names = (lines[1]!.result as { tools: { name: string }[] }).tools.map(tool => tool.name);
+    expect(names).toEqual([...STARLITE_MCP_TOOLS.map(tool => tool.name), "starlite_activity"]);
 
     const inspectText = ((lines[2]!.result as { content: Array<{ text: string }> }).content[0]!).text;
     expect(JSON.parse(inspectText)).toMatchObject({ enabled: true, available: true });
@@ -173,6 +176,37 @@ describe("agent-bridge MCP stdio and lazy launch", () => {
     expect(paths).toContain("/v1/control/inspect");
     expect(paths).toContain("/v1/control/command");
     expect(paths.at(-1)).toBe("/v1/source/unregister");
+  });
+
+  it("routes Codex hooks through the ordinary Hub activity channel, independently per chat", async () => {
+    const hub = await startMockHub();
+    await hub.writeDescriptor();
+    const handler = new StarLiteMcpHandler(new StarLiteHubClient({ hubFile: hub.hubFile }), { agent: "codex" });
+    const { hooks } = codexHooksConfig();
+    const fire = async (event: string, session: string) => {
+      const callback = hooks[event]![0]!.hooks[0]!;
+      expect(callback).toMatchObject({ type: "mcp_tool", server: "starlite" });
+      const fields: Record<string, string> = { "${session_id}": session, "${tool_name}": "Bash" };
+      const args = Object.fromEntries(Object.entries(callback.input).map(([key, value]) => [key, fields[value] ?? value]));
+      const response = await handler.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name: callback.tool, arguments: args } });
+      expect(response?.result).toEqual({ content: [{ type: "text", text: "{}" }] });
+    };
+    await fire("UserPromptSubmit", "chat-one");
+    await fire("UserPromptSubmit", "chat-two");
+    await fire("PreToolUse", "chat-one");
+    await fire("PreModelRequest", "chat-one");
+    await fire("Stop", "chat-one");
+    await fire("Interrupt", "chat-two");
+    const first = hub.requests[0]!.body!.sourceId;
+    const second = hub.requests[1]!.body!.sourceId;
+    expect(first).not.toBe(second);
+    expect(hub.requests.map(r => [r.path, r.body?.sourceId, r.body?.activity])).toEqual([
+      ["/v1/event", first, "thinking"], ["/v1/event", second, "thinking"],
+      ["/v1/event", first, "command"], ["/v1/event", first, "thinking"],
+      ["/v1/event", first, "completed"], ["/v1/source/unregister", second, undefined],
+    ]);
+    expect(JSON.stringify(hub.requests)).not.toContain("chat-one");
   });
 
   it("fails open cleanly when StarLite desktop is unavailable and strips secret env vars on spawn", async () => {

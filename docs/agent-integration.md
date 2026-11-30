@@ -36,6 +36,10 @@ args = ["E:\\StarCried\\starlite-dsh\\packages\\agent-bridge\\dist\\cli.js", "mc
 - 在 StarLite 设置中开启「允许会话控制角色」后，即可在 Codex 中直接对它说：
   > 使用 StarLite 与我互动，先查看可用动作，再临时接管角色跟我打个招呼。
 
+要让微光在你发消息时自动显示「思考中」和工具状态，运行上面的 `snippet codex`，把输出的 `hooks.json` 合并到 Codex 用户目录（默认 `~/.codex`）。在 Codex CLI 输入 `/hooks`，审核并信任调用 `starlite_activity` 的条目。重新打开本地 Codex 会话，开启桌宠的「显示气泡」，发一条普通消息即可测试。若刚升级过桥接程序，也请重启 Codex 以加载新版 MCP。
+
+工作气泡使用本机 Codex 的生命周期事件，只显示状态和工具名。它们按会话区分，无需开启角色接管，也不需要更改已有的 `notify` 配置。接管期间角色仍优先展示接管会话的内容。[Codex Hooks 文档](https://developers.openai.com/codex/hooks)
+
 ---
 
 ## 2. 接入 Antigravity

@@ -7,6 +7,7 @@ import {
   antigravityHooksConfig,
   antigravityMcpConfig,
   codexConfigTomlSnippet,
+  codexHooksConfig,
 } from "./snippets.js";
 
 async function main(): Promise<void> {
@@ -73,7 +74,7 @@ async function main(): Promise<void> {
     }
     if (target === "codex") {
       process.stdout.write(
-        `=== config.toml ===\n${codexConfigTomlSnippet(options)}\n\n=== Prompt ===\n${agentSetupPrompt("codex", options)}\n`,
+        `=== config.toml ===\n${codexConfigTomlSnippet(options)}\n\n=== hooks.json ===\n${JSON.stringify(codexHooksConfig(), null, 2)}\n\n=== Prompt ===\n${agentSetupPrompt("codex", options)}\n`,
       );
       return;
     }

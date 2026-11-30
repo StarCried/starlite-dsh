@@ -1,5 +1,6 @@
 export { StarLiteHubClient, readHubDescriptor, sanitizedLaunchEnv } from "./hub-client.js";
 export type { HubClientOptions } from "./hub-client.js";
+export { CodexTitleIndex } from "./codex-titles.js";
 export {
   defaultAgentDisplayName,
   deterministicSourceId,

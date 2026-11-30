@@ -209,6 +209,41 @@ describe("agent-bridge MCP stdio and lazy launch", () => {
     expect(JSON.stringify(hub.requests)).not.toContain("chat-one");
   });
 
+  it("resolves Codex thread_name from session_index.jsonl and tolerates malformed lines", async () => {
+    const hub = await startMockHub();
+    await hub.writeDescriptor();
+    const codexHome = join(hub.hubFile, "..", "codex-home");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(codexHome, { recursive: true });
+    await writeFile(
+      join(codexHome, "session_index.jsonl"),
+      [
+        '{"id":"chat-one","thread_name":"修复窗口聚焦问题","updated_at":"2026-11-30T10:00:00Z"}',
+        "{corrupted-partial-line",
+        '{"id":"chat-two","thread_name":"   "}',
+      ].join("\n"),
+    );
+
+    const client = new StarLiteHubClient({ hubFile: hub.hubFile });
+    const { StarLiteMcpHandler } = await import("../src/index.js");
+    const handler = new StarLiteMcpHandler(client, { agent: "codex", codexHome, autoLaunch: false });
+    await handler.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "starlite_activity", arguments: { event: "UserPromptSubmit", session: "chat-one" } },
+    });
+    await handler.handleMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "starlite_activity", arguments: { event: "UserPromptSubmit", session: "chat-two" } },
+    });
+    expect(hub.requests[0]?.body?.sessionTitle).toBe("修复窗口聚焦问题");
+    expect(hub.requests[1]?.body?.sessionTitle).toBeUndefined();
+    await handler.stop();
+  });
+
   it("fails open cleanly when StarLite desktop is unavailable and strips secret env vars on spawn", async () => {
     const env = sanitizedLaunchEnv({
       PATH: "C:\\Windows\\System32",

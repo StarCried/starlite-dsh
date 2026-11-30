@@ -5,6 +5,7 @@ import {
   parseControlStage,
   sanitizeBubbleText,
 } from "@starcried/starlite-dsh-protocol";
+import { CodexTitleIndex } from "./codex-titles.js";
 import { codexActivityEvents, defaultAgentDisplayName, normalizeHookEvent } from "./hook.js";
 import type { StarLiteHubClient } from "./hub-client.js";
 
@@ -109,6 +110,7 @@ export interface McpBridgeOptions {
   readonly autoLaunch?: boolean;
   readonly pid?: number;
   readonly windowPid?: number;
+  readonly codexHome?: string;
 }
 
 interface JsonRpcRequest {
@@ -127,6 +129,7 @@ export class StarLiteMcpHandler {
   readonly #autoLaunch: boolean;
   readonly #pid: number | undefined;
   readonly #windowPid: number | undefined;
+  readonly #codexTitles: CodexTitleIndex | undefined;
   #heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   #registering: Promise<void> | undefined;
   #registered = false;
@@ -143,6 +146,7 @@ export class StarLiteMcpHandler {
     this.#autoLaunch = options.autoLaunch ?? true;
     this.#pid = validPid(options.pid ?? process.pid);
     this.#windowPid = validPid(options.windowPid ?? process.ppid);
+    this.#codexTitles = this.#agent === "codex" ? new CodexTitleIndex(options.codexHome) : undefined;
   }
 
   async start(): Promise<void> {
@@ -307,8 +311,14 @@ export class StarLiteMcpHandler {
     ) {
       return { payload: { status: "rejected", reason: "invalid-arguments" }, isError: true };
     }
+    const threadTitle = await this.#codexTitles?.lookup(args.session);
     const update = normalizeHookEvent(
-      { agent: this.#agent, name: this.#name, event },
+      {
+        agent: this.#agent,
+        name: this.#name,
+        event,
+        ...(threadTitle ? { title: threadTitle } : {}),
+      },
       { session_id: args.session, tool_name: args.tool },
     );
     // Each chat reports transient activity independently of the MCP control lease.
@@ -323,6 +333,7 @@ export class StarLiteMcpHandler {
         activity: update.activity,
         persistent: false,
         ...(update.toolName ? { toolName: update.toolName } : {}),
+        ...(update.sessionTitle ? { sessionTitle: update.sessionTitle } : {}),
         ...(this.#pid ? { pid: this.#pid } : {}),
         ...(this.#windowPid ? { windowPid: this.#windowPid } : {}),
       });

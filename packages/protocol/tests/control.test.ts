@@ -8,7 +8,9 @@ it("round trips every allowlisted control operation", () => {
     expect(parseControlFrame({ ...envelope, ...command })).toEqual({ ...envelope, ...command });
   }
   expect(parseControlDesktopReport(report)).toEqual(report);
+  expect(parseControlDesktopReport({ ...report, externalBusy: true })).toEqual({ ...report, externalBusy: true });
   expect(parseControlAck({ controlVersion: 1, leaseId: id, commandId: id, status: "rejected", reason: "user-preference" })).toMatchObject({ status: "rejected" });
+  expect(parseControlAck({ controlVersion: 1, leaseId: id, commandId: id, status: "rejected", reason: "busy" })).toMatchObject({ status: "rejected", reason: "busy" });
   expect(parseControlRelease({ leaseId: id, reason: "user" })).toEqual({ leaseId: id, reason: "user" });
 });
 it("allows only a content-free bounded activity renewal envelope", () => {

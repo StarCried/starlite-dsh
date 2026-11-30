@@ -6,6 +6,7 @@ export interface ControlDesktopReport {
   controlVersion: 1;
   enabled: boolean;
   available: boolean;
+  externalBusy?: boolean;
   model?: { revision: string; title: string; animations: Array<{ name: string; durationMs: number }> };
   preferences: { bubblesVisible: boolean; pointerEnabled: boolean; scale: number };
 }
@@ -25,15 +26,17 @@ export type ControlFrame = ControlEnvelope & (
 export interface ControlAck {
   controlVersion: 1; leaseId: string; commandId: string;
   status: "started" | "completed" | "interrupted" | "stopped" | "rejected";
-  reason?: "unavailable" | "unknown-animation" | "user-preference" | "stale" | "failed";
+  reason?: "unavailable" | "unknown-animation" | "user-preference" | "stale" | "failed" | "busy";
 }
 export interface ControlRelease { leaseId: string; reason: "user" | "model-changed" | "unavailable" }
 
 export function parseControlDesktopReport(value: unknown): ControlDesktopReport {
-  const row = object(value, ["controlVersion", "enabled", "available", "model", "preferences"]);
+  const row = object(value, ["controlVersion", "enabled", "available", "externalBusy", "model", "preferences"]);
   version(row);
   const preferences = object(row.preferences, ["bubblesVisible", "pointerEnabled", "scale"]);
-  const result: ControlDesktopReport = { controlVersion: 1, enabled: boolean(row.enabled), available: boolean(row.available), preferences: {
+  const result: ControlDesktopReport = { controlVersion: 1, enabled: boolean(row.enabled), available: boolean(row.available),
+    ...(row.externalBusy === undefined ? {} : { externalBusy: boolean(row.externalBusy) }),
+    preferences: {
     bubblesVisible: boolean(preferences.bubblesVisible), pointerEnabled: boolean(preferences.pointerEnabled), scale: number(preferences.scale, .25, 3),
   } };
   if (row.model !== undefined) {
@@ -87,7 +90,7 @@ export function parseControlFrame(value: unknown): ControlFrame {
 export function parseControlAck(value: unknown): ControlAck {
   const row = object(value, ["controlVersion", "leaseId", "commandId", "status", "reason"]); version(row);
   return { controlVersion: 1, leaseId: ref(row.leaseId), commandId: ref(row.commandId), status: choice(row.status, ["started", "completed", "interrupted", "stopped", "rejected"] as const),
-    ...(row.reason === undefined ? {} : { reason: choice(row.reason, ["unavailable", "unknown-animation", "user-preference", "stale", "failed"] as const) }) };
+    ...(row.reason === undefined ? {} : { reason: choice(row.reason, ["unavailable", "unknown-animation", "user-preference", "stale", "failed", "busy"] as const) }) };
 }
 export function parseControlRelease(value: unknown): ControlRelease {
   const row = object(value, ["leaseId", "reason"]);

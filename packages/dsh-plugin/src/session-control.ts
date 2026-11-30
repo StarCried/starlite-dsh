@@ -42,7 +42,8 @@ export class SessionControl {
     this.changed();
   }
   inspect(session: unknown): object {
-    return { enabled: this.enabled, available: this.ready, controlledBySelf: !!this.owner && this.owner.session === session, busy: this.active && this.owner?.session !== session,
+    const externalBusy = this.desktop?.externalBusy === true;
+    return { enabled: this.enabled, available: this.ready, controlledBySelf: !!this.owner && this.owner.session === session, busy: (this.active && this.owner?.session !== session) || externalBusy,
       leaseMs: CONTROL_LEASE_MS,
       ...(this.desktop?.model ? { model: { title: this.desktop.model.title, animations: this.desktop.model.animations.map(item => ({ ...item })) } } : {}),
       ...(this.desktop ? { preferences: { ...this.desktop.preferences } } : {}) };
@@ -50,6 +51,7 @@ export class SessionControl {
   async acquire(session: unknown, title: unknown, signal: AbortSignal): Promise<ControlResult> {
     if (signal.aborted) return result("interrupted", "cancelled");
     if (!this.ready) return result("rejected", this.enabled ? "unavailable" : "disabled");
+    if (this.desktop?.externalBusy === true && (!this.owner || this.owner.session !== session)) return result("rejected", "busy");
     if (this.owner && this.owner.session !== session) return result("rejected", "busy");
     if ([...this.pending.values()].some(item => item.frame.kind === "acquire")) return result("rejected", "busy");
     if (!this.owner) {

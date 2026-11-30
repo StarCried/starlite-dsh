@@ -157,3 +157,12 @@ it("cancels delayed activity when ownership ends and never renews a replacement 
   control.activity(session);await vi.advanceTimersByTimeAsync(100);control.activity(session);control.relinquish(session);
   await acquire();const count=frames.length;await vi.advanceTimersByTimeAsync(1000);expect(frames).toHaveLength(count);
 });
+it("reports externalBusy in inspect and rejects acquire with busy until cleared", async () => {
+  const { control, session } = setup();
+  const baseReport = { controlVersion: 1, enabled: true, available: true, model: { revision: "15c3a508-c0c7-4a6e-8c89-985e13ef5a72", title: "Weiguang", animations: [{ name: "Wave", durationMs: 2000 }] }, preferences: { bubblesVisible: true, pointerEnabled: true, scale: 1 } };
+  control.report({ ...baseReport, externalBusy: true });
+  expect(control.inspect(session)).toMatchObject({ available: true, busy: true, controlledBySelf: false });
+  await expect(control.acquire(session, "DSH", new AbortController().signal)).resolves.toEqual({ status: "rejected", reason: "busy" });
+  control.report(baseReport);
+  expect(control.inspect(session)).toMatchObject({ available: true, busy: false, controlledBySelf: false });
+});

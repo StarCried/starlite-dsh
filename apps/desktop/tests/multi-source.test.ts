@@ -387,10 +387,11 @@ describe("MultiSourceAggregator & PetAgentBar", () => {
     expect(aggregator.onlineAgents().find(a => a.id === "codex")?.unread).toBe("completed");
 
     aggregator.removeHubSource(SRC_CODEX);
-    // Codex Desktop is still running -> stays visible in the bar and keeps its unread red dot!
+    // Codex Desktop is still running -> stays visible in the bar, preserves unread dot and last session title for precise focus!
     const codex = aggregator.onlineAgents().find(a => a.id === "codex");
     expect(codex).toBeDefined();
     expect(codex?.unread).toBe("completed");
+    expect(codex?.sessionTitle).toBe("修复图标检测");
     expect(aggregator.preferredDoubleClickAgent()?.id).toBe("codex");
 
     // Closing Codex Desktop removes it cleanly.

@@ -94,6 +94,7 @@ interface HubEntry {
 interface AgentMeta {
   firstSeenOrder: number;
   lastState: PetState;
+  lastSessionTitle?: string | undefined;
   unread: AgentUnreadKind;
   unreadAt: number;
   lastCompletedAt: number;
@@ -469,12 +470,15 @@ export class MultiSourceAggregator {
     }
     for (const [id, info] of online) {
       const isForeground = this.#foregroundAgents.has(id);
+      const distinctTitle =
+        info.sessionTitle && info.sessionTitle !== info.name ? info.sessionTitle : undefined;
       let meta = this.#agentMeta.get(id);
       if (!meta) {
         const initialUnread = isForeground ? "none" : unreadKindForState(info.state);
         meta = {
           firstSeenOrder: ++this.#seenCounter,
           lastState: info.state,
+          ...(distinctTitle ? { lastSessionTitle: distinctTitle } : {}),
           unread: initialUnread,
           unreadAt: initialUnread === "none" ? 0 : now,
           lastCompletedAt: info.state === "completed" ? now : 0,
@@ -482,6 +486,10 @@ export class MultiSourceAggregator {
         };
         this.#agentMeta.set(id, meta);
         continue;
+      }
+
+      if (distinctTitle) {
+        meta.lastSessionTitle = distinctTitle;
       }
 
       if (isForeground && meta.unread !== "none") {
@@ -519,13 +527,15 @@ export class MultiSourceAggregator {
     const items: Array<{ order: number; presence: AgentPresence }> = [];
     for (const [id, info] of online) {
       const meta = this.#agentMeta.get(id);
+      const distinctLive =
+        info.sessionTitle && info.sessionTitle !== info.name ? info.sessionTitle : undefined;
       items.push({
         order: meta?.firstSeenOrder ?? 0,
         presence: {
           id,
           name: info.name,
           state: info.state,
-          sessionTitle: info.sessionTitle,
+          sessionTitle: distinctLive ?? meta?.lastSessionTitle ?? info.sessionTitle,
           sessionRef: info.sessionRef,
           hubSourceId: info.hubSourceId,
           canFocus: info.canFocus,

@@ -507,8 +507,9 @@ impl HubServer {
         }
     }
 
-    pub fn focus_agent(&self, agent: &str) -> Result<(), String> {
+    pub fn focus_agent(&self, agent: &str, session_title: Option<&str>) -> Result<(), String> {
         let mut hints = ProcessFocusHints::default();
+        let mut fallback_title: Option<(Instant, String)> = None;
         if let Ok(inner) = self.inner.lock() {
             for source in inner.sources.values() {
                 if source.agent != agent {
@@ -526,13 +527,28 @@ impl HubServer {
                 let live_hints = resolve_focus_hints(&seeds);
                 hints = merge_focus_hints(hints, &live_hints);
                 hints = merge_focus_hints(hints, &source.focus_hints);
+                if let Some(title) = &source.session_title {
+                    let lower = title.trim().to_ascii_lowercase();
+                    if !lower.is_empty() && !is_generic_agent_title(&lower, agent) {
+                        let newer = fallback_title
+                            .as_ref()
+                            .is_none_or(|(seen, _)| source.last_seen > *seen);
+                        if newer {
+                            fallback_title = Some((source.last_seen, title.clone()));
+                        }
+                    }
+                }
             }
         }
-        focus_agent_window(&hints, agent)
+        let target_title = session_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| fallback_title.as_ref().map(|(_, t)| t.as_str()));
+        focus_agent_window(&hints, agent, target_title)
     }
 
     pub fn focus_source(&self, source_id: &str) -> Result<(), String> {
-        let (agent, hints) = {
+        let (agent, hints, session_title) = {
             let Ok(inner) = self.inner.lock() else {
                 return Err("hub unavailable".into());
             };
@@ -550,9 +566,9 @@ impl HubServer {
             }
             let live_hints = resolve_focus_hints(&seeds);
             let merged = merge_focus_hints(live_hints, &source.focus_hints);
-            (source.agent.clone(), merged)
+            (source.agent.clone(), merged, source.session_title.clone())
         };
-        focus_agent_window(&hints, &agent)
+        focus_agent_window(&hints, &agent, session_title.as_deref())
     }
 
     pub fn set_dsh_connected(&self, connected: bool) {
@@ -2149,25 +2165,108 @@ fn resolve_focus_hints(start_pids: &[u32]) -> ProcessFocusHints {
     collect_ancestor_chain(start_pids, &table)
 }
 
+fn is_generic_agent_title(title_lower: &str, agent: &str) -> bool {
+    title_lower == agent
+        || matches!(
+            title_lower,
+            "antigravity" | "codex" | "dsh" | "deepseek harness" | "claude code" | "opencode" | "workbuddy"
+        )
+}
+
+fn is_title_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '-' | '—' | '–' | '·' | '|' | '/' | '\\' | '(' | ')' | '[' | ']' | ':' | ','
+        )
+}
+
+fn title_has_exact_segment(title_lower: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return false;
+    }
+    let mut offset = 0;
+    while let Some(pos) = title_lower[offset..].find(needle_lower) {
+        let start = offset + pos;
+        let end = start + needle_lower.len();
+        let left_ok = title_lower[..start]
+            .chars()
+            .next_back()
+            .is_none_or(is_title_delimiter);
+        let right_ok = title_lower[end..]
+            .chars()
+            .next()
+            .is_none_or(is_title_delimiter);
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + needle_lower.len();
+    }
+    false
+}
+
+/// Picks the best matching window among Z-ordered `(pid, lowercase_title)`
+/// candidates for one Agent. Title matching disambiguates multi-window
+/// single-process Electron hosts (e.g. two Antigravity workspace windows),
+/// while ancestor PID proximity disambiguates multi-process terminal hosts.
+fn select_best_window_index(
+    candidates: &[(u32, String)],
+    preferred_pids: &[u32],
+    session_title: Option<&str>,
+    agent: &str,
+) -> Option<usize> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let needle = session_title
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && !is_generic_agent_title(s, agent));
+
+    let mut best_idx = 0usize;
+    let mut best_score = (0u8, 0usize);
+    for (idx, (pid, title)) in candidates.iter().enumerate() {
+        let title_score = match &needle {
+            Some(n) if title_has_exact_segment(title, n) => 3u8,
+            Some(n) if title.contains(n.as_str()) => 2u8,
+            _ => 0u8,
+        };
+        let pid_score = preferred_pids
+            .iter()
+            .position(|&p| p == *pid)
+            .map(|pos| preferred_pids.len().saturating_sub(pos))
+            .unwrap_or(0);
+        let score = (title_score, pid_score);
+        if idx == 0 || score > best_score {
+            best_score = score;
+            best_idx = idx;
+        }
+    }
+    Some(best_idx)
+}
+
 #[cfg(windows)]
-fn focus_agent_window(hints: &ProcessFocusHints, agent: &str) -> Result<(), String> {
+fn focus_agent_window(
+    hints: &ProcessFocusHints,
+    agent: &str,
+    session_title: Option<&str>,
+) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindow,
-        GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER, SW_RESTORE,
-        WS_EX_TOOLWINDOW,
+        GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER,
+        SW_RESTORE, WS_EX_TOOLWINDOW,
     };
 
     let table = snapshot_processes();
     let live_chain = collect_ancestor_chain(&hints.ancestor_pids, &table);
     let merged = merge_focus_hints(live_chain, hints);
 
-    // Collect every visible, unowned, titled, non-toolwindow top-level window once.
-    let mut windows: Vec<(u32, HWND)> = Vec::new();
+    // Collect every visible, unowned, titled, non-toolwindow top-level window once in Z-order.
+    let mut windows: Vec<(u32, HWND, String)> = Vec::new();
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let windows = &mut *(lparam as *mut Vec<(u32, HWND)>);
+        let windows = &mut *(lparam as *mut Vec<(u32, HWND, String)>);
         if IsWindowVisible(hwnd) == 0 {
             return 1;
         }
@@ -2178,13 +2277,22 @@ fn focus_agent_window(hints: &ProcessFocusHints, agent: &str) -> Result<(), Stri
         if (ex_style & WS_EX_TOOLWINDOW) != 0 {
             return 1;
         }
-        if GetWindowTextLengthW(hwnd) == 0 {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
             return 1;
         }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid != 0 {
-            windows.push((pid, hwnd));
+            let cap = (len as usize).min(255) + 1;
+            let mut buf = vec![0u16; cap];
+            let read = GetWindowTextW(hwnd, buf.as_mut_ptr(), cap as i32);
+            let title = if read > 0 {
+                String::from_utf16_lossy(&buf[..read as usize]).to_ascii_lowercase()
+            } else {
+                String::new()
+            };
+            windows.push((pid, hwnd, title));
         }
         1
     }
@@ -2192,62 +2300,69 @@ fn focus_agent_window(hints: &ProcessFocusHints, agent: &str) -> Result<(), Stri
     unsafe {
         EnumWindows(
             Some(enum_proc),
-            &mut windows as *mut Vec<(u32, HWND)> as LPARAM,
+            &mut windows as *mut Vec<(u32, HWND, String)> as LPARAM,
         );
     }
 
-    // Pass 1: exact ancestor process chain (closest ancestor wins).
-    let mut chosen: Option<(u32, HWND)> = merged
-        .ancestor_pids
+    // Gather all candidate windows belonging to this Agent (preserving Z-order).
+    let mut pool: Vec<(u32, HWND, String)> = windows
         .iter()
-        .find_map(|&pid| windows.iter().find(|(w_pid, _)| *w_pid == pid).copied());
+        .filter(|(w_pid, _, _)| {
+            merged.ancestor_pids.contains(w_pid)
+                || table
+                    .get(w_pid)
+                    .is_some_and(|(_, name)| merged.app_exes.iter().any(|exe| exe == name))
+        })
+        .cloned()
+        .collect();
 
-    // Pass 2: sibling processes sharing an ancestor GUI app executable (e.g. Electron main window).
-    if chosen.is_none() {
-        for exe in &merged.app_exes {
-            if let Some(found) = windows
-                .iter()
-                .find(|(w_pid, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
-                .copied()
-            {
-                chosen = Some(found);
-                break;
-            }
-        }
-    }
-
-    // Pass 3: known desktop host executable fallback when transient hook parents already exited.
-    if chosen.is_none() {
+    // Fallback: known desktop host executable when transient hook parents already exited.
+    if pool.is_empty() {
         for &exe in known_agent_fallback_exes(agent) {
-            let found = if agent == "codex" && exe == "chatgpt.exe" {
-                windows
+            let matched: Vec<(u32, HWND, String)> = if agent == "codex" && exe == "chatgpt.exe" {
+                let exact: Vec<_> = windows
                     .iter()
-                    .find(|(w_pid, _)| {
+                    .filter(|(w_pid, _, _)| {
                         table.get(w_pid).is_some_and(|(_, name)| name == exe)
                             && is_codex_process_path(*w_pid)
                     })
-                    .or_else(|| {
-                        windows.iter().find(|(w_pid, _)| {
+                    .cloned()
+                    .collect();
+                if !exact.is_empty() {
+                    exact
+                } else {
+                    windows
+                        .iter()
+                        .filter(|(w_pid, _, _)| {
                             table.get(w_pid).is_some_and(|(_, name)| name == exe)
                         })
-                    })
-                    .copied()
+                        .cloned()
+                        .collect()
+                }
             } else {
                 windows
                     .iter()
-                    .find(|(w_pid, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
-                    .copied()
+                    .filter(|(w_pid, _, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
+                    .cloned()
+                    .collect()
             };
-            if let Some(found) = found {
-                chosen = Some(found);
+            if !matched.is_empty() {
+                pool = matched;
                 break;
             }
         }
     }
 
-    let Some((target_pid, hwnd)) = chosen else {
+    let pool_meta: Vec<(u32, String)> = pool
+        .iter()
+        .map(|(pid, _, title)| (*pid, title.clone()))
+        .collect();
+    let Some(best_idx) =
+        select_best_window_index(&pool_meta, &merged.ancestor_pids, session_title, agent)
+    else {
         return Err("no matching window".into());
     };
+    let (target_pid, hwnd, _) = pool[best_idx];
 
     unsafe {
         if IsIconic(hwnd) != 0 {
@@ -2283,7 +2398,11 @@ fn focus_agent_window(hints: &ProcessFocusHints, agent: &str) -> Result<(), Stri
 }
 
 #[cfg(not(windows))]
-fn focus_agent_window(_hints: &ProcessFocusHints, _agent: &str) -> Result<(), String> {
+fn focus_agent_window(
+    _hints: &ProcessFocusHints,
+    _agent: &str,
+    _session_title: Option<&str>,
+) -> Result<(), String> {
     Err("window focus requires Windows".into())
 }
 
@@ -2335,9 +2454,13 @@ pub fn hub_focus_source(app: AppHandle, source_id: String) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn hub_focus_agent(app: AppHandle, agent: String) -> Result<(), String> {
+pub fn hub_focus_agent(
+    app: AppHandle,
+    agent: String,
+    session_title: Option<String>,
+) -> Result<(), String> {
     let server = app.state::<HubState>().current().ok_or("hub unavailable")?;
-    server.focus_agent(&agent)
+    server.focus_agent(&agent, session_title.as_deref())
 }
 
 #[tauri::command]
@@ -3213,5 +3336,33 @@ mod tests {
         assert_eq!(emitter.events.lock().unwrap().len(), before);
 
         server.stop();
+    }
+
+    #[test]
+    fn selects_exact_workspace_window_for_multi_window_electron_and_multi_process_hosts() {
+        // Single-process multi-window Electron host (e.g. Antigravity with two workspaces).
+        let windows = vec![
+            (24044, "quant - antigravity".to_owned()),
+            (24044, "pet.ts - starcried - antigravity".to_owned()),
+        ];
+        assert_eq!(
+            select_best_window_index(&windows, &[24044], Some("StarCried"), "antigravity"),
+            Some(1)
+        );
+        // Generic agent title falls back to Z-order (index 0 = most recently active).
+        assert_eq!(
+            select_best_window_index(&windows, &[24044], Some("Antigravity"), "antigravity"),
+            Some(0)
+        );
+
+        // Multi-process terminal host with identical window titles falls back to closest ancestor PID.
+        let terminals = vec![
+            (5001, "windows powershell".to_owned()),
+            (5002, "windows powershell".to_owned()),
+        ];
+        assert_eq!(
+            select_best_window_index(&terminals, &[5002, 1000], Some("proj-b"), "codex"),
+            Some(1)
+        );
     }
 }

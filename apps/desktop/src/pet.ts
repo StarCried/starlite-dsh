@@ -839,6 +839,7 @@ export async function startPet(): Promise<void> {
     if (!connected || !target) return;
     const ref = target.sessionRef ?? latestSnapshot?.session?.ref;
     sources?.markAgentRead(target.id);
+    const focusTitle = target.sessionTitle && target.sessionTitle !== target.name ? target.sessionTitle : null;
     const action =
       target.id === "dsh" && connection && dshConnected
         ? openDisplayedDsh(
@@ -847,8 +848,10 @@ export async function startPet(): Promise<void> {
             controlChannel === "dsh" ? presenter?.owner?.leaseId : undefined,
           )
         : target.hubSourceId
-          ? invoke("hub_focus_source", { sourceId: target.hubSourceId })
-          : invoke("hub_focus_agent", { agent: target.id });
+          ? invoke("hub_focus_source", { sourceId: target.hubSourceId }).catch(() =>
+              invoke("hub_focus_agent", { agent: target.id, sessionTitle: focusTitle }),
+            )
+          : invoke("hub_focus_agent", { agent: target.id, sessionTitle: focusTitle });
     void action.catch(() => {
       // Preserve the session's authored bubble while it owns presentation.
       if (!presenter?.busy && settings.preferences.bubblesVisible !== false && !latestSnapshot?.inputRequest) {

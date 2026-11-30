@@ -39,7 +39,7 @@ it("maps both embedded and external actions without a resource package", () => {
   expect(modelConfig({...installed,models:[{...model,vrm:{...model.vrm!,embeddedAnimations:["Wave"]}}]}).embeddedAnimations).toEqual(["Wave"]);
   expect(modelConfig(installed).neutralAnimation).toBe("StarLiteIdle");
   expect(() => modelConfig({...installed,activeModelId:null})).toThrow();
-  expect(() => modelConfig({...installed,models:[{...model,backend:"inochi2d"}]})).toThrow("Inochi2D is disabled");
+  expect(() => modelConfig({...installed,models:[{...model,backend:"inochi2d"}]})).toThrow("Unsupported model backend");
 });
 
 it("selects and imports one VRM with bundled Idle without extra dialogs or mappings", async () => {

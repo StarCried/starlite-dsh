@@ -222,7 +222,7 @@ export async function startSettings(): Promise<void> {
     try {
       const path = await open({title:t("添加 VRM 模型"),multiple:false,directory:false,filters:[{name:"VRM",extensions:["vrm"]}]});
       if (typeof path !== "string") return;
-      if (!path.toLowerCase().endsWith(".vrm")) throw new Error(t("请选择 .vrm 模型文件。本版本不支持 Inochi2D。"));
+      if (!path.toLowerCase().endsWith(".vrm")) throw new Error(t("请选择 .vrm 模型文件。"));
       saveStatus.textContent = t("正在检查模型…");
       const result = await invoke<ModelInspection>("inspect_model", {path});
       if (!result.compatibilitySupported || result.backend !== "vrm") throw new Error(result.issues.map(({message}) => message).join("；") || t("模型不兼容。"));
@@ -255,7 +255,7 @@ function renderLibrary(host: HTMLElement, models: LibraryModel[], defaults: Defa
     const button = document.createElement("button");
     button.type = "button"; button.className = "model-choice"; button.dataset.modelId = model.id; button.setAttribute("aria-pressed", String(model.id === activeModelId)); button.disabled = model.backend !== "vrm";
     const title = document.createElement("strong"); title.textContent = model.title;
-    const subtitle = document.createElement("span"); subtitle.textContent = model.backend === "vrm" ? "VRM · " + model.animations.length + t(" 个动作") : t("Inochi2D · 本版本暂不支持");
+    const subtitle = document.createElement("span"); subtitle.textContent = model.backend === "vrm" ? "VRM · " + model.animations.length + t(" 个动作") : t("已归档格式 · 不再支持");
     const selected = document.createElement("span"); selected.className = "model-selection"; selected.textContent = model.id === activeModelId ? t("使用中") : t("点击使用");
     button.append(title, subtitle, selected); button.addEventListener("click", () => select(model.id));
     const license = document.createElement("button");

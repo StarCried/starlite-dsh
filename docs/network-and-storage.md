@@ -12,7 +12,8 @@ StarLite 不在 npm 安装阶段运行模型下载脚本。npm 包携带 Windows
 | DeepSeek 登录账号余额 | 用户打开费用卡，DSH 账号已登录，且余额缓存过期 | 调用官方 Host 的 `deepseekAccount.getBalance`；由 DSH 向其配置的 Platform origin 的 `/api/v0/users/get_user_summary` 查询充值与赠金。登录令牌由 DSH 处理，不交给 StarLite 或桌宠。余额缓存 60 秒 |
 | DeepSeek API Key 余额 | 未登录／无账号服务，已配置支持的官方 API Key，用户打开费用卡且缓存过期 | GET `https://api.deepseek.com/user/balance`；仅向该官方端点发送 DSH 中已有的 API Key，不允许重定向。余额缓存 60 秒 |
 | 桌宠状态与答题 | DSH 与桌宠运行期间 | 本机 `127.0.0.1` 随机端口，进程级临时令牌认证；状态、受限文字及用户主动提交的回答留在本机链路 |
-| 可选会话控制 | 用户开启且 DSH 会话调用 StarLite 工具时 | 使用同一认证本机连接，传递模型动作目录、受限展示指令、纯文字气泡和完成回执；不传模型文件、屏幕像素或真实会话 ID |
+| 通用 Agent 本机 Hub（Codex、Antigravity 等） | 桌宠与外部 Agent 桥接（`starlite-bridge`）运行期间 | 桌宠监听本机 `127.0.0.1` 随机端口并要求进程级 Bearer Token，在运行期间于 `%LOCALAPPDATA%\com.starcried.dsh-inochi2d-pet\hub.json` 写入端口、令牌与 PID，退出时删除。仅接收抽象状态、安全工具名、项目目录名与可选会话控制指令，不传输提示词、工具参数或完整路径 |
+| 可选会话控制 | 用户开启且 DSH 或 MCP Agent 会话调用 StarLite 工具时 | 使用认证本机连接，传递模型动作目录、受限展示指令、纯文字气泡和完成回执；不传模型文件、屏幕像素或真实会话 ID |
 
 这些是插件自身的行为，不涵盖 DSH 执行用户任务时产生的模型或工具请求。StarLite 没有遥测或后台检查更新服务。打开项目链接、外部浏览器或 DSH 界面属于用户触发的导航。
 

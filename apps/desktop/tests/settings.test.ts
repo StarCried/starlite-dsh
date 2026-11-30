@@ -377,7 +377,7 @@ it("allows cancelling a pending starter download without an installed model entr
 it("preserves legacy models without advertising disabled Inochi2D as VRM",async () => {
  await launch({...installed,models:[model,{...custom,backend:"inochi2d"}]});
  const card=document.querySelector<HTMLButtonElement>('[data-model-id="custom"]')!;
- expect(card.disabled).toBe(true);expect(card.textContent).toContain("Inochi2D · 本版本暂不支持");
+ expect(card.disabled).toBe(true);expect(card.textContent).toContain("已归档格式 · 不再支持");
 });
 
 describe("automatic settings persistence",() => {

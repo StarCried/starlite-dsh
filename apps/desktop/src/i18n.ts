@@ -222,6 +222,7 @@ export const EN: Readonly<Record<string, string>> = {
   "重启 DSH 后下载并更新；取消后继续使用当前模型。": "Download and update on the next DSH start. Cancel to keep the current model.",
   "更新模型文件并补齐未配置的摆尾，保留动作映射和已保存的调节。需要下载时，重启 DSH 完成。": "Update model files and add tail defaults only where unset. Keep motion mappings and saved adjustments. Restart DSH if a download is needed.",
   "添加 VRM 模型": "Add VRM model",
+  "请选择 .vrm 模型文件。": "Select a .vrm model file.",
   "请选择 .vrm 模型文件。本版本不支持 Inochi2D。": "Select a .vrm model file. This version does not support Inochi2D.",
   "正在检查模型…": "Checking model…",
   "模型不兼容。": "The model is incompatible.",
@@ -231,6 +232,7 @@ export const EN: Readonly<Record<string, string>> = {
   "默认模型尚未就绪": "The default model is not ready",
   "重启 DSH 后自动下载{title}资源。": "Restart DSH to download {title} automatically.",
   " 个动作": " motions",
+  "已归档格式 · 不再支持": "Archived format · No longer supported",
   "Inochi2D · 本版本暂不支持": "Inochi2D · Unsupported in this version",
   "使用中": "Active",
   "点击使用": "Select model",
@@ -305,4 +307,5 @@ export const EN: Readonly<Record<string, string>> = {
   "切换到 {agent}": "Switch to {agent}",
   "暂时无法切换到 {agent}": "Could not switch to {agent}",
   "StarLite · 等待连接": "StarLite · Waiting to connect",
+  "开启后，已连接的 Agent 会话可临时播放动作、显示气泡和调整位置。拖动角色、更改设置或退出接管会恢复自动模式。": "When enabled, a connected Agent session can temporarily play motions, show bubbles, and adjust placement. Dragging the character, changing settings, or releasing control restores automatic mode.",
 };

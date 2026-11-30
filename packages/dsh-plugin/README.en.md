@@ -23,7 +23,7 @@ Use your actual profile in place of `web`. No separate desktop installer, archiv
 
 Using Weiguang means accepting its [separate license](https://github.com/StarCried/starlite-dsh/blob/main/docs/weiguang-license.en.md). Otherwise select **Hide model**. Each model has a View license entry. This version supports VRM only.
 
-For Codex or Antigravity on Windows, run `npm install -g dsh-starlite`, then `starlite-bridge snippet codex` or `starlite-bridge snippet antigravity`. Follow the printed setup prompt. The bridge prepares the companion and selected example at first use. An existing DSH installation can reuse its copy. [Local agent setup](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.md)
+For Codex or Antigravity on Windows, run `npm install -g dsh-starlite`, then `starlite-bridge snippet codex` or `starlite-bridge snippet antigravity`. Follow the printed setup prompt. The bridge prepares the companion and selected example at first use. An existing DSH installation can reuse its copy. [Local agent setup](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.en.md)
 
 ## Ask an Agent
 
@@ -39,9 +39,9 @@ To learn first, ask the Agent to explain that guide without installing or changi
 
 ## Use and customize
 
-Click the body for an idle gesture and billing; double-click opens the current session or DSH. Drag the body to move it; transparent areas pass clicks through. Right-click opens size, frame-rate, tracking, bubble, and position controls. Questions can be answered directly in bubbles; tool permission approvals remain in DSH.
+Click the body for an idle gesture and billing; double-click opens the Agent window with the newest unread alert or completed turn (or the current session / DSH). Drag the body to move it; transparent areas pass clicks through. Right-click opens size, frame-rate, tracking, bubble, and position controls. Questions can be answered directly in bubbles; tool permission approvals remain in DSH.
 
-Hover near the character to show smaller, larger, bubbles, and hide controls below its feet. Size changes by 10 percentage points without reloading the model or moving the toolbar. Controls remain available while paused; restore a hidden character from the tray. A body press becomes a drag only after moving more than six CSS pixels.
+Hover near the character to show smaller, larger, bubbles, and hide controls below its feet, plus centered official icons for running Agents overhead (with an unread dot for completed background turns; click to focus that window). Size changes by 10 percentage points without reloading the model or moving the toolbar. Controls remain available while paused; restore a hidden character from the tray. A body press becomes a drag only after moving more than six CSS pixels.
 
 Import a standard humanoid `.vrm` through **Add VRM model**. The Import guide explains bones, blink, and lookAt requirements. Changes save automatically. User models and source files are preserved when upgrading; removing a library model does not delete its source.
 

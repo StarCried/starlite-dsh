@@ -23,7 +23,7 @@ Replace `web` with your profile. This is the only plugin you need. It prepares t
 
 Using Weiguang means accepting its [separate license](docs/weiguang-license.en.md). Otherwise choose **Hide model** in settings. Each model has its own **View license** entry. This version enables VRM only; Inochi2D import/display is disabled.
 
-For Codex or Antigravity on Windows, run `npm install -g dsh-starlite`, then `starlite-bridge snippet codex` or `starlite-bridge snippet antigravity`. Follow the printed setup prompt. The bridge prepares the companion and selected example at first use. An existing DSH installation can reuse its copy. [Local agent setup](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.md)
+For Codex or Antigravity on Windows, run `npm install -g dsh-starlite`, then `starlite-bridge snippet codex` or `starlite-bridge snippet antigravity`. Follow the printed setup prompt. The bridge prepares the companion and selected example at first use. An existing DSH installation can reuse its copy. [Local agent setup](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.en.md)
 
 ## Ask an Agent
 
@@ -42,9 +42,9 @@ To understand the project first, ask the Agent to read that guide and explain in
 ## Everyday use
 
 - **Click the body:** play an idle interaction and show DeepSeek balance through account login or an API key; API mode also shows estimated usage.
-- **Double-click:** open the displayed session, or DSH when no session is active. Desktop sessions open in the official app; CLI/Web sessions open in your browser.
+- **Double-click:** open the Agent window with the newest unread alert or completed turn (matching the active workspace window when multiple windows of the same Agent are open), falling back to the active session or DSH. Desktop sessions open in the official app; CLI/Web sessions open in your browser.
 - **Drag the body:** move the character. Transparent areas let clicks reach the application behind it.
-- **Hover near the character:** use the compact − / + / bubbles / hide controls below its feet. Their position stays fixed while resizing; hiding bubbles keeps animations active. Restore a hidden character from the tray.
+- **Hover near the character:** show compact − / + / bubbles / hide controls below its feet, plus centered official icons for running Agents overhead (with an unread dot when a background turn finishes; click an icon to focus its window). Their foot position stays fixed while resizing; hiding bubbles keeps animations active. Restore a hidden character from the tray.
 - **Right-click:** change size, frame rate, tracking, and bubbles; restore position or open full settings.
 - **Middle-drag the body:** orbit the camera, release to keep the view, and middle-click to return. The entry hint hides after three seconds. Pointer gaze pauses; animation, bubbles and Agent control continue. Returning restores the current tracking preference.
 - **Answer a question:** choose options or type in the bubble. Tool permission approvals remain in DSH.

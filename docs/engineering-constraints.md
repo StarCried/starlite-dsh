@@ -2,10 +2,21 @@
 
 ## Product boundary
 
-- The product is a Windows 11 x64 companion for one DeepSeek Harness Host:
-  WSL2 CLI/Web, native Windows CLI/Web, or the official Windows Desktop app.
-  It is not a general desktop-pet framework. Do not silently replace a live
-  Host connection when another profile or installation starts.
+- The product is a Windows 11 x64 companion for DeepSeek Harness (WSL2 CLI/Web,
+  native Windows CLI/Web, or official Windows Desktop) and local AI Agents
+  connected over the authenticated loopback Hub (MCP stdio / read-only lifecycle
+  hooks). It is not a general desktop-pet framework with built-in LLM/chat/memory.
+  At most one DSH Host connects at a time; do not silently replace a live DSH
+  Host connection when another profile or installation starts. Reconnecting a
+  disconnected DSH Host after companion restart uses authenticated `POST
+  /v1/dsh/connect` and returns `409 Conflict` silently whenever another DSH Host
+  is already connected.
+- Overhead hover Agent switcher (`#agent-bar`) uses its own independent compact
+  native hit-test region (`set_agent_bar_interaction_region`); never union it
+  with the foot toolbar, context menu, or bubble across transparent space.
+  Official icons must render without `<img>` elements so bubble XSS invariants
+  remain intact, and multi-window Agent focus matches window title + process
+  tree without logging or persisting window titles.
 - An explicit `host-stopped` terminal event on the authenticated current SSE
   stream releases ownership immediately and adopts the first queued successor,
   or exits the companion immediately when no successor is queued.

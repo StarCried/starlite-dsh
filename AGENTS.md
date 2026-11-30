@@ -6,6 +6,8 @@
   Host lifecycle, native rendering/input, privacy, model import or session tools.
   It preserves the product, security, compatibility and asset rules.
 - Preserve the user's daily DSH installation, profiles, models and preferences.
+  Keep Tauri's productName stable: NSIS uses it in its uninstall registry key.
+  Set visible Agent-neutral labels through the window and tray titles.
   Use isolated profiles and native identifiers for tests; no paid API tests
   without authorization. Windows-only product scope remains unchanged.
 - Keep both `docs/network-and-storage` translations and packaged README disclosures

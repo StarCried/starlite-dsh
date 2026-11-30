@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "StarLite",
+  "productName": "StarLite for DSH",
   "version": "0.3.0",
   "identifier": "com.starcried.dsh-inochi2d-pet",
   "build": {

@@ -227,6 +227,7 @@ pub struct DesktopAgentPresence {
 struct HubInner {
     sources: HashMap<String, HubSourceRecord>,
     desktop_agents: Vec<DesktopAgentPresence>,
+    dsh_connected: bool,
     desktop: Option<ControlDesktopReportPayload>,
     external_control_busy: bool,
     owner: Option<ControlLease>,
@@ -554,6 +555,12 @@ impl HubServer {
         focus_agent_window(&hints, &agent)
     }
 
+    pub fn set_dsh_connected(&self, connected: bool) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.dsh_connected = connected;
+        }
+    }
+
     fn release_lease_locked(&self, reason: &str) -> Vec<Value> {
         let Ok(mut inner) = self.inner.lock() else {
             return Vec::new();
@@ -593,8 +600,35 @@ impl HubServer {
                 Ok(value) => (200, Some(value)),
                 Err(_) => (400, None),
             },
+            ("POST", "/v1/dsh/connect") => self.handle_dsh_connect(body),
             _ => (404, None),
         }
+    }
+
+    fn handle_dsh_connect(&self, body: Option<Value>) -> (u16, Option<Value>) {
+        let Ok(row) = as_object(body.as_ref()) else {
+            return (400, None);
+        };
+        if check_version(row).is_err() {
+            return (400, None);
+        }
+        let Some(url) = row.get("url").and_then(Value::as_str) else {
+            return (400, None);
+        };
+        if !crate::startup::is_valid_connection_url(url) {
+            return (400, None);
+        }
+        let already_connected = self
+            .inner
+            .lock()
+            .map(|inner| inner.dsh_connected)
+            .unwrap_or(true);
+        if already_connected {
+            return (409, None);
+        }
+        self.emitter
+            .emit_json("hub-dsh-connect", json!({ "url": url }));
+        (204, None)
     }
 
     fn handle_register(&self, body: Option<Value>) -> Result<(), String> {
@@ -2307,6 +2341,13 @@ pub fn hub_focus_agent(app: AppHandle, agent: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn hub_set_dsh_connected(app: AppHandle, connected: bool) {
+    if let Some(server) = app.state::<HubState>().current() {
+        server.set_dsh_connected(connected);
+    }
+}
+
+#[tauri::command]
 pub fn get_foreground_agent_ids(app: AppHandle) -> Vec<String> {
     let sources: Vec<(String, ProcessFocusHints)> = app
         .state::<HubState>()
@@ -3120,5 +3161,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hub_dsh_connect_accepts_when_disconnected_and_rejects_when_dsh_is_live() {
+        let emitter = Arc::new(RecordingEmitter::default());
+        let server = HubServer::start(None, emitter.clone()).unwrap();
+        let valid_url = format!(
+            "dsh-inochi2d-pet://connect?port=41234&token={}&instance={}",
+            "a".repeat(43),
+            Uuid::new_v4()
+        );
+
+        // Rejects invalid URLs fail-closed.
+        let (status, _) = http_request(
+            server.port,
+            "POST",
+            "/v1/dsh/connect",
+            Some(&server.token),
+            Some(&json!({ "protocolVersion": 1, "url": "https://example.com" })),
+        );
+        assert_eq!(status, 400);
+
+        // Accepts valid deep link when no DSH Host is connected and emits hub-dsh-connect.
+        let (status, _) = http_request(
+            server.port,
+            "POST",
+            "/v1/dsh/connect",
+            Some(&server.token),
+            Some(&json!({ "protocolVersion": 1, "url": valid_url })),
+        );
+        assert_eq!(status, 204);
+        assert!(emitter
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, payload)| name == "hub-dsh-connect" && payload["url"] == valid_url));
+
+        // Silently rejects with 409 when a DSH Host is already connected.
+        server.set_dsh_connected(true);
+        let before = emitter.events.lock().unwrap().len();
+        let (status, _) = http_request(
+            server.port,
+            "POST",
+            "/v1/dsh/connect",
+            Some(&server.token),
+            Some(&json!({ "protocolVersion": 1, "url": valid_url })),
+        );
+        assert_eq!(status, 409);
+        assert_eq!(emitter.events.lock().unwrap().len(), before);
+
+        server.stop();
     }
 }

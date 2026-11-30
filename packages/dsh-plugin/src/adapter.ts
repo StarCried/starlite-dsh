@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { DshStateAggregator, type AgentRunStatus, type DshEventLike } from "./aggregator.js";
-import { detectCompanionHost, launchWindowsPet, type WindowsCompanionHost } from "./launcher.js";
+import { buildConnectionUrl, detectCompanionHost, launchWindowsPet, type WindowsCompanionHost } from "./launcher.js";
 import { startStatusServer, type StatusServer } from "./server.js";
+import { startCompanionReconnectWatcher, type CompanionReconnectWatcher } from "./reconnect.js";
 import { DeepSeekBilling, type BillingContext } from "./billing.js";
 import {QuestionBridge} from "./questions.js";
 import {createDshNavigator} from "./navigation.js";
@@ -46,8 +47,17 @@ export async function startDshAdapter(
   const billing = new DeepSeekBilling(context);
   const questions = new QuestionBridge(aggregator,key=>navigator.open(key),context);
   const control = new SessionControl(key => navigator.open(key));
+  const instanceId = randomUUID();
+  let reconnectWatcher: CompanionReconnectWatcher | undefined;
   let server: StatusServer;
-  try {server = await (dependencies.startServer ?? startStatusServer)(aggregator, {billing,questions,control});}
+  try {
+    server = await (dependencies.startServer ?? startStatusServer)(aggregator, {
+      billing,
+      questions,
+      control,
+      onClientCountChange: connected => reconnectWatcher?.setConnected(connected),
+    });
+  }
   catch (error) {control.close(); questions.close(); billing.close(); await navigator.close(); throw error;}
   const refreshTitle=(key:unknown)=>{
     try{const service=asRecord(context.get?.("sessionTitle"));const value=typeof service?.get==="function"?asRecord(service.get.call(service,key)):undefined;
@@ -143,11 +153,18 @@ export async function startDshAdapter(
   }
 
   const launchAbort = new AbortController();
-  void (dependencies.launch ?? launchWindowsPet)({
+  const connection = {
     port: server.port,
     token: server.token,
-    instanceId: randomUUID(),
-  }, {
+    instanceId,
+  };
+  if (!dependencies.launch && !dependencies.startServer) {
+    reconnectWatcher = startCompanionReconnectWatcher({
+      host,
+      connectionUrl: buildConnectionUrl(connection),
+    });
+  }
+  void (dependencies.launch ?? launchWindowsPet)(connection, {
     host,
     signal: launchAbort.signal,
     onDefaultModelFailure: () => {
@@ -168,6 +185,7 @@ export async function startDshAdapter(
     if (closed) return;
     closed = true;
     launchAbort.abort();
+    reconnectWatcher?.close();
     billing.close();
     control.close();
     questions.close();

@@ -678,11 +678,13 @@ export async function startPet(): Promise<void> {
     },
     onConnected() {
       dshConnected = true;
+      void invoke("hub_set_dsh_connected", { connected: true }).catch(() => {});
       sources.setDshConnected(true);
       markConnected();
     },
     onDisconnected() {
       dshConnected = false;
+      void invoke("hub_set_dsh_connected", { connected: false }).catch(() => {});
       lastDshControlReport = "";
       presenter?.disconnect("dsh");
       if (controlChannel === "dsh") {
@@ -698,6 +700,7 @@ export async function startPet(): Promise<void> {
     },
     onHostStopped() {
       dshConnected = false;
+      void invoke("hub_set_dsh_connected", { connected: false }).catch(() => {});
       lastDshControlReport = "";
       presenter?.disconnect("dsh");
       if (controlChannel === "dsh") {
@@ -785,6 +788,10 @@ export async function startPet(): Promise<void> {
       }
     }
   };
+  await listen<{ url?: string }>("hub-dsh-connect", ({ payload }) => {
+    if (closing || dshConnected || !payload?.url) return;
+    connectUrls([payload.url]);
+  });
   const initial = await invoke<string | null>("get_initial_connection");
   if (initial) connectUrls([initial]);
   await deepLinksReady;

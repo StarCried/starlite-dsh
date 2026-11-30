@@ -266,6 +266,7 @@ pub fn run() {
             hub::hub_desktop_agents,
             hub::hub_focus_source,
             hub::hub_focus_agent,
+            hub::hub_set_dsh_connected,
             hub::get_foreground_agent_ids,
             hub::get_agent_icons,
             hit_test::set_model_hit_mask,

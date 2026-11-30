@@ -61,22 +61,7 @@ impl InitialConnection {
     }
 }
 
-/// Only the bridge's supported connection launch should keep settings hidden.
-/// Arguments are inspected in memory and never logged or persisted.
-pub fn is_connection_launch<S: AsRef<OsStr>>(arguments: impl IntoIterator<Item = S>) -> bool {
-    let mut arguments = arguments.into_iter();
-    if arguments.next().is_none() {
-        return false;
-    }
-    let Some(argument) = arguments.next() else {
-        return false;
-    };
-    if arguments.next().is_some() {
-        return false;
-    }
-    let Some(raw) = argument.as_ref().to_str() else {
-        return false;
-    };
+pub fn is_valid_connection_url(raw: &str) -> bool {
     let Ok(url) = raw.parse::<tauri::Url>() else {
         return false;
     };
@@ -121,6 +106,22 @@ pub fn is_connection_launch<S: AsRef<OsStr>>(arguments: impl IntoIterator<Item =
     }
     uuid::Uuid::parse_str(&instance)
         .is_ok_and(|id| id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122)
+}
+
+/// Only the bridge's supported connection launch should keep settings hidden.
+/// Arguments are inspected in memory and never logged or persisted.
+pub fn is_connection_launch<S: AsRef<OsStr>>(arguments: impl IntoIterator<Item = S>) -> bool {
+    let mut arguments = arguments.into_iter();
+    if arguments.next().is_none() {
+        return false;
+    }
+    let Some(argument) = arguments.next() else {
+        return false;
+    };
+    if arguments.next().is_some() {
+        return false;
+    }
+    argument.as_ref().to_str().is_some_and(is_valid_connection_url)
 }
 
 /// Agent bridges pass `--agent-launch` when spawning the companion on demand so

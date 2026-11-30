@@ -43,7 +43,7 @@ export interface StatusServer {
   close(): Promise<void>;
 }
 
-export async function startStatusServer(source: PetStateSource, options: {billing?: BillingSource; questions?: QuestionBridge; control?: SessionControl} = {}): Promise<StatusServer> {
+export async function startStatusServer(source: PetStateSource, options: {billing?: BillingSource; questions?: QuestionBridge; control?: SessionControl; onClientCountChange?: (connected: boolean) => void} = {}): Promise<StatusServer> {
   const token = randomBytes(32).toString("base64url");
   const clients = new Set<ServerResponse>();
   let latest: PetSnapshot | undefined;
@@ -162,12 +162,20 @@ export async function startStatusServer(source: PetStateSource, options: {billin
       ...(origin ? corsHeaders(origin) : {}),
     });
     response.flushHeaders();
+    const wasConnected = clients.size > 0;
     clients.add(response);
     options.questions?.setConnected(true);
     options.control?.setConnected(true);
+    if (!wasConnected) options.onClientCountChange?.(true);
     response.write(": connected\n\n");
     if (latest) writeSnapshot(response, latest);
-    request.on("close", () => {clients.delete(response);options.questions?.setConnected(clients.size>0);options.control?.setConnected(clients.size>0)});
+    request.on("close", () => {
+      clients.delete(response);
+      const connected = clients.size > 0;
+      options.questions?.setConnected(connected);
+      options.control?.setConnected(connected);
+      if (!connected) options.onClientCountChange?.(false);
+    });
   });
 
   const heartbeat = setInterval(() => {

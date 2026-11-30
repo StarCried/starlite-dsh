@@ -15,10 +15,26 @@ export function renderPlainBubble(element:HTMLElement,text:string,kind:string,ti
 }
 export function renderBubble(element:HTMLElement,snapshot:PetSnapshot,privacy:boolean,mode:DesktopPreferences["bubbleMode"]="compact"):void{
   if(snapshot.state==="idle"){element.hidden=true;element.replaceChildren();delete element.dataset.bubbleKind;delete element.dataset.interactive;return;}
-  const activity=snapshot.activity==="waiting"&&!snapshot.inputRequest?STATE_ACTIVITY.approval:snapshot.activity?ACTIVITIES[snapshot.activity]:STATE_ACTIVITY[snapshot.state];
+  const source=snapshot.source;
+  const isCustomSource=Boolean(source&&source.id!=="dsh");
+  const agentName=source?.name??"DSH";
+  const activityText=():string=>{
+    if(snapshot.activity==="waiting"&&!snapshot.inputRequest){
+      return isCustomSource?format("等待确认，请查看 {agent}",{agent:agentName}):t(STATE_ACTIVITY.approval);
+    }
+    if(snapshot.activity)return t(ACTIVITIES[snapshot.activity]);
+    if(isCustomSource&&(snapshot.state==="error"||snapshot.state==="blocked"||snapshot.state==="approval")){
+      const template=snapshot.state==="error"?"发生错误，请查看 {agent}":snapshot.state==="blocked"?"任务被阻塞，请查看 {agent}":"等待确认，请查看 {agent}";
+      return format(template,{agent:agentName});
+    }
+    return t(STATE_ACTIVITY[snapshot.state]);
+  };
   const content=snapshot.bubble;
-  const text=privacy||mode==="compact"?t(activity):content?(content.kind==="notice"||content.kind==="tool"?hostNotice(content.text):content.text):t(activity);
-  renderPlainBubble(element,text,privacy||mode==="compact"?"notice":snapshot.bubble?.kind??"notice",privacy?"DSH":snapshot.session?.title??t("DSH 会话"));
+  const text=privacy||mode==="compact"?activityText():content?(content.kind==="notice"||content.kind==="tool"?hostNotice(content.text):content.text):activityText();
+  const title=privacy?agentName:isCustomSource
+    ?(snapshot.session?.title&&snapshot.session.title!==agentName?`${agentName} · ${snapshot.session.title}`:snapshot.session?.title??agentName)
+    :(snapshot.session?.title??t("DSH 会话"));
+  renderPlainBubble(element,text,privacy||mode==="compact"?"notice":snapshot.bubble?.kind??"notice",title);
   element.dataset.bubbleMode=privacy?"compact":mode;
 }
 

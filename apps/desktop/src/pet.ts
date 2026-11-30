@@ -1,4 +1,4 @@
-import { t, uiLocale } from "./i18n.js";
+import { format, t, uiLocale } from "./i18n.js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -9,10 +9,11 @@ import {
 } from "@tauri-apps/api/window";
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { message } from "@tauri-apps/plugin-dialog";
-import {parsePetConnectionUrl, type ControlDesktopReport} from "@starcried/starlite-dsh-protocol";
+import {parsePetConnectionUrl, type ControlDesktopReport, type ControlFrame} from "@starcried/starlite-dsh-protocol";
 import type { PetSnapshot, WidgetController } from "./vendor-types.js";
 import type { DesktopSettings, ModelAdjustments } from "./types.js";
 import { StatusConnection } from "./connection.js";
+import { MultiSourceAggregator, type AggregatedSelection, type HubSourceSummary, type HubStateEvent } from "./multi-source.js";
 import { createModelSlot, createQuickMenu, createVisitorToolbar, loadModelDragGesture, mountModel } from "./renderer.js";
 import {PetVisitorToolbar, portraitWithToolbar, steppedPetScale} from "./visitor-toolbar.js";
 import {createPetQuickMenu, type PetUiState, type PetQuickMenu} from "./quick-settings.js";
@@ -30,6 +31,8 @@ import {SessionPresenter} from "./session-presenter.js";
 export {renderBubble} from "./work-bubble.js";
 
 const OFFLINE_EXIT_MS = 60_000;
+const HUB_CLEAN_EXIT_MS = 5_000;
+const AGENT_LAUNCH_GRACE_MS = 30_000;
 
 export async function startPet(): Promise<void> {
   let closing = false;
@@ -77,6 +80,7 @@ export async function startPet(): Promise<void> {
   );
   let animator: StateAnimator | undefined;
   let latestSnapshot: PetSnapshot | undefined;
+  let latestSelection: AggregatedSelection | undefined;
   let offlineTimer: ReturnType<typeof setTimeout> | undefined;
   let pausedByTray = false;
   let ui:PetUiState={paused:false,visible:true,clickThrough:false};
@@ -85,8 +89,10 @@ export async function startPet(): Promise<void> {
   let resetHostMotion=false;
   let menuOpenGeneration=0;
   let connected = false;
+  let dshConnected = false;
   let connection: StatusConnection | undefined;
   let presenter:SessionPresenter|undefined;
+  let controlChannel: "dsh" | "hub" | undefined;
   let modelRevision:string|undefined;
   let temporaryScale:number|undefined;
   let temporaryPointer:boolean|undefined;
@@ -134,7 +140,7 @@ export async function startPet(): Promise<void> {
   let availabilityQueue=Promise.resolve();
   const syncInputAvailable=()=>{
     availabilityQueue=availabilityQueue.catch(()=>{}).then(async()=>{
-      if(connected)await connection?.setInputAvailable(!presenter?.busy&&modelAvailable()&&ui.visible&&!ui.clickThrough&&settings.preferences.bubblesVisible!==false&&!settings.preferences.privacyMode&&document.visibilityState==="visible");
+      if(dshConnected)await connection?.setInputAvailable(!presenter?.busy&&modelAvailable()&&ui.visible&&!ui.clickThrough&&settings.preferences.bubblesVisible!==false&&!settings.preferences.privacyMode&&document.visibilityState==="visible");
     }).catch(()=>{});
   };
   const workBubble=new WorkBubble(bubble,{
@@ -145,10 +151,10 @@ export async function startPet(): Promise<void> {
   const bubbleObserver=new ResizeObserver(updateRegion);bubbleObserver.observe(bubble);
   const fees = new BillingBubble({
     read: async () => {
-      if (!connection) throw new Error("billing disconnected");
+      if (!connection || !dshConnected) throw new Error("billing disconnected");
       return connection.readBilling();
     },
-    allowed: () => !presenter?.busy && connected && modelAvailable() && settings.preferences.bubblesVisible!==false && !settings.preferences.privacyMode && !latestSnapshot?.inputRequest,
+    allowed: () => !presenter?.busy && dshConnected && latestSelection?.supportsBilling !== false && modelAvailable() && settings.preferences.bubblesVisible!==false && !settings.preferences.privacyMode && !latestSnapshot?.inputRequest,
     render: view => {if(settings.preferences.bubblesVisible!==false)renderBillingBubble(bubble, view,latestSnapshot?.session?.title);else bubble.hidden=true;updateRegion();},
     restore: () => {
       if (!presenter?.busy && latestSnapshot && modelAvailable()) workBubble.update(latestSnapshot, settings.preferences);
@@ -263,20 +269,29 @@ export async function startPet(): Promise<void> {
     visitorToolbar?.configure(enabled);
   };
   const controlAvailable=()=>Boolean(connected&&!closing&&controller&&modelRevision&&modelAvailable()&&ui.visible&&!ui.paused&&!pausedByTray&&!ui.clickThrough&&document.visibilityState==="visible"&&!presenter?.restoring);
-  let controlReportPending=false,controlReportSending=false,lastControlReport="";
+  let controlReportPending=false,controlReportSending=false,lastDshControlReport="",lastHubControlReport="";
   const syncControlReport=()=>{
     controlReportPending=true;if(controlReportSending)return;
     controlReportSending=true;
     void (async()=>{
-      try{while(controlReportPending&&connected&&connection){
+      try{while(controlReportPending&&!closing){
         controlReportPending=false;
         const model=selectedModel(settings),p=settings.preferences;
         const report:ControlDesktopReport={controlVersion:1,enabled:p.sessionControlEnabled===true,available:controlAvailable(),
           ...(controller&&model&&modelRevision?{model:{revision:modelRevision,title:model.title.slice(0,120),animations:controller.getAnimations().slice(0,256).map(clip=>({name:clip.name,durationMs:clip.durationMs}))}}:{}),
           preferences:{bubblesVisible:p.bubblesVisible!==false&&!p.privacyMode,pointerEnabled:temporaryPointer??p.pointerEnabled!==false,scale:temporaryScale??p.scale}};
-        const fingerprint=JSON.stringify(report);if(fingerprint===lastControlReport)continue;
-        await connection.reportControl(report);lastControlReport=fingerprint;
-      }}catch{lastControlReport="";}finally{controlReportSending=false;}
+        const fingerprint=JSON.stringify(report);
+        const externalBusy=controlChannel==="dsh"&&Boolean(presenter?.busy);
+        const hubFingerprint=`${externalBusy}:${fingerprint}`;
+        if(hubFingerprint!==lastHubControlReport){
+          await invoke("hub_report_control_desktop",{report,externalBusy}).catch(()=>{});
+          lastHubControlReport=hubFingerprint;
+        }
+        if(dshConnected&&connection&&fingerprint!==lastDshControlReport){
+          await connection.reportControl(report);
+          lastDshControlReport=fingerprint;
+        }
+      }}catch{lastDshControlReport="";}finally{controlReportSending=false;}
     })();
   };
   const restoreAutomatic=()=>{
@@ -316,17 +331,43 @@ export async function startPet(): Promise<void> {
       if(signal.aborted)return;
       resetHostMotion=true;await hostPosition.sync().catch(()=>{});syncVisitorToolbar();syncControlReport();
     },
-    changed:()=>{quickMenu?.refresh();restoreAutomatic();syncRendering();},
-    ack:async value=>{await connection?.acknowledgeControl(value);},
-    release:async value=>{await connection?.releaseControl(value);},
+    changed:()=>{if(!presenter?.busy)controlChannel=undefined;quickMenu?.refresh();restoreAutomatic();syncRendering();},
+    ack:async value=>{
+      if(controlChannel==="hub")await invoke("hub_ack_control",{ack:value}).catch(()=>{});
+      else await connection?.acknowledgeControl(value);
+    },
+    release:async value=>{
+      if(controlChannel==="hub")await invoke("hub_release_control",{release:value}).catch(()=>{});
+      else await connection?.releaseControl(value);
+    },
   });
   // A fast initial connection can show the hidden window before later native
   // subscriptions resolve. Observe that first visibility change before mount.
   document.addEventListener("visibilitychange", syncRendering);
 
-  const beginOfflineCountdown = () => {
+  const isSettingsVisible = async (): Promise<boolean> =>
+    invoke<boolean>("is_settings_window_visible").then(Boolean).catch(() => false);
+
+  const markConnected = () => {
+    const wasConnected = connected;
+    connected = true;
+    if (offlineTimer) clearTimeout(offlineTimer);
+    offlineTimer = undefined;
+    if (!wasConnected) {
+      void invoke("set_connection_state", { connected: true });
+      if (ui.visible && modelAvailable() && controller) void window.show();
+      else if (settings.activeModelId !== null && (!modelAvailable() || !controller)) void invoke("open_settings");
+    }
+    syncInputAvailable();
+    syncRendering();
+  };
+
+  const beginOfflineCountdown = (delayMs = OFFLINE_EXIT_MS, checkSettingsWindow = false) => {
     connected = false;
-    lastControlReport="";presenter?.disconnect();
+    lastDshControlReport = "";
+    lastHubControlReport = "";
+    presenter?.disconnect();
+    controlChannel = undefined;
     environmentLighting.configure(controller,false,settings.preferences.environmentLightingStrength??1,false);
     quickMenu?.close();
     fees.cancel();
@@ -336,13 +377,37 @@ export async function startPet(): Promise<void> {
     void invoke("set_connection_state", { connected: false });
     bubble.hidden = true;
     void window.hide();
-    if (offlineTimer) return;
+    if (offlineTimer) clearTimeout(offlineTimer);
     offlineTimer = setTimeout(() => {
       offlineTimer = undefined;
-      if (!closing && connection?.connectPending()) {beginOfflineCountdown(); return;}
-      void invoke("exit_app");
-    }, OFFLINE_EXIT_MS);
+      if (closing || connected) return;
+      if (connection?.connectPending()) {beginOfflineCountdown(); return;}
+      void (async () => {
+        if (checkSettingsWindow && await isSettingsVisible()) return;
+        if (!closing && !connected) void invoke("exit_app");
+      })();
+    }, delayMs);
   };
+
+  const sources = new MultiSourceAggregator(selection => {
+    const previous = latestSnapshot;
+    latestSelection = selection;
+    latestSnapshot = selection.snapshot;
+    if (selection.activeCount > 0) {
+      markConnected();
+    }
+    if (selection.snapshot.session?.ref !== previous?.session?.ref || selection.snapshot.inputRequest !== previous?.inputRequest) {
+      fees.cancel();
+      cancelClick();
+    }
+    quickMenu?.refresh();
+    if (presenter?.busy) return;
+    if (selection.activeCount > 0) {
+      animator?.apply(selection.snapshot);
+      fees.stateChanged(selection.snapshot.state);
+      if (!fees.visible && modelAvailable()) workBubble.update(selection.snapshot, settings.preferences);
+    }
+  });
 
   const remount = async () => {
     const generation = ++mountGeneration;
@@ -405,7 +470,7 @@ export async function startPet(): Promise<void> {
   };
   const closeQuickMenu=()=>{++menuOpenGeneration;quickMenu?.close();visitorToolbar?.clear();cancelClick();syncMenuSurface();};
   globalThis.addEventListener("blur",closeQuickMenu);
-  globalThis.addEventListener("pagehide", () => { closing=true;presenter?.disconnect(); environmentLighting.destroy(); samplingOverlay.destroy(); if(offlineTimer)clearTimeout(offlineTimer); connectLive=undefined; earlyUrls.clear(); removeDeepLinks?.(); ++mountGeneration; document.removeEventListener("visibilitychange",syncRendering); globalThis.removeEventListener("resize",syncWindowGeometry);globalThis.removeEventListener("blur",closeQuickMenu);host.removeEventListener("model-viewport-change",syncBubbleAnchor);host.removeEventListener("model-camera-change",syncBubbleAnchor); hostPosition.invalidate(); stopMovement(); cancelClick(); fees.cancel(); bubbleObserver.disconnect(); menuResize.disconnect();menuMutation.disconnect();quickMenu?.destroy();visitorToolbar?.destroy();void geometryInvoke("set_menu_interaction_region",{region:null});workBubble.clear(); connection?.stop(); animator?.disconnected(); slot.destroy(); interaction.update(undefined); void viewport.destroy(); }, {once:true});
+  globalThis.addEventListener("pagehide", () => { closing=true;presenter?.disconnect(); sources.destroy(); environmentLighting.destroy(); samplingOverlay.destroy(); if(offlineTimer)clearTimeout(offlineTimer); connectLive=undefined; earlyUrls.clear(); removeDeepLinks?.(); ++mountGeneration; document.removeEventListener("visibilitychange",syncRendering); globalThis.removeEventListener("resize",syncWindowGeometry);globalThis.removeEventListener("blur",closeQuickMenu);host.removeEventListener("model-viewport-change",syncBubbleAnchor);host.removeEventListener("model-camera-change",syncBubbleAnchor); hostPosition.invalidate(); stopMovement(); cancelClick(); fees.cancel(); bubbleObserver.disconnect(); menuResize.disconnect();menuMutation.disconnect();quickMenu?.destroy();visitorToolbar?.destroy();void geometryInvoke("set_menu_interaction_region",{region:null});workBubble.clear(); connection?.stop(); animator?.disconnected(); slot.destroy(); interaction.update(undefined); void viewport.destroy(); }, {once:true});
   let settingsRevision = 0;
   let preparing = true;
   await listen<{modelId: string; adjustments: ModelAdjustments}>("model-adjustments-preview", async ({payload}) => {
@@ -475,38 +540,101 @@ export async function startPet(): Promise<void> {
   await remount();
 
   connection = new StatusConnection({
-    onControl:frame=>presenter?.receive(frame),
+    onControl(frame) {
+      if (controlChannel === "hub" && presenter?.busy) {
+        void connection?.acknowledgeControl({
+          controlVersion: 1,
+          leaseId: frame.leaseId,
+          commandId: frame.commandId,
+          status: "rejected",
+          reason: "unavailable",
+        }).catch(() => {});
+        return;
+      }
+      if (frame.kind === "acquire" && !presenter?.busy) controlChannel = "dsh";
+      presenter?.receive(frame);
+    },
     onSnapshot(snapshot) {
-      if(snapshot.session?.ref!==latestSnapshot?.session?.ref || snapshot.inputRequest!==latestSnapshot?.inputRequest){fees.cancel();cancelClick();}
-      latestSnapshot = snapshot;
-      if(presenter?.busy)return;
-      animator?.apply(snapshot);
-      fees.stateChanged(snapshot.state);
-      if (!fees.visible && modelAvailable()) workBubble.update(snapshot, settings.preferences);
+      sources.updateDshSnapshot(snapshot);
     },
     onConnected() {
-      connected = true;
-      if (offlineTimer) clearTimeout(offlineTimer);
-      offlineTimer = undefined;
-      void invoke("set_connection_state", { connected: true });
-      if (ui.visible && modelAvailable() && controller) void window.show();
-      else if (settings.activeModelId !== null && (!modelAvailable() || !controller)) void invoke("open_settings");
-      syncInputAvailable();
-      syncRendering();
+      dshConnected = true;
+      sources.setDshConnected(true);
+      markConnected();
     },
     onDisconnected() {
-      beginOfflineCountdown();
+      dshConnected = false;
+      lastDshControlReport = "";
+      if (controlChannel === "dsh") {
+        presenter?.disconnect();
+        controlChannel = undefined;
+      }
+      sources.setDshConnected(false);
+      if (sources.hubCount === 0) {
+        beginOfflineCountdown();
+      } else {
+        fees.cancel();
+        syncRendering();
+      }
     },
     onHostStopped() {
+      dshConnected = false;
+      lastDshControlReport = "";
+      if (controlChannel === "dsh") {
+        presenter?.disconnect();
+        controlChannel = undefined;
+      }
+      sources.setDshConnected(false);
+      if (sources.hubCount > 0) {
+        fees.cancel();
+        syncRendering();
+        return;
+      }
       closing = true;
       if (offlineTimer) clearTimeout(offlineTimer);
       offlineTimer = undefined;
       void invoke("exit_app");
     },
     onConflict() {
-      void message(t("桌宠已连接另一个 DSH Host，当前不会切换。\n\n已保留第一个等待连接的 Host。原 Host 正常退出后会立即接管；异常断线则保留 60 秒重连期。原 Host 恢复时继续使用原连接。停滞连接最多需要 45 秒检测。后续启动不会覆盖等待中的 Host。"), {title:t("StarLite for DSH · 等待连接"),kind:"info"}).catch(()=>{});
+      void message(t("桌宠已连接另一个 DSH Host，当前不会切换。\n\n已保留第一个等待连接的 Host。原 Host 正常退出后会立即接管；异常断线则保留 60 秒重连期。原 Host 恢复时继续使用原连接。停滞连接最多需要 45 秒检测。后续启动不会覆盖等待中的 Host。"), {title:t("StarLite · 等待连接"),kind:"info"}).catch(()=>{});
     },
   });
+
+  await listen<HubStateEvent>("hub-state-event", ({ payload }) => {
+    if (closing || !payload) return;
+    sources.updateHubEvent(payload);
+  });
+  await listen<{ sourceId: string; reason: "stopped" | "expired" }>("hub-source-removed", ({ payload }) => {
+    if (closing || !payload) return;
+    sources.removeHubSource(payload.sourceId);
+    if (!dshConnected && sources.hubCount === 0) {
+      beginOfflineCountdown(payload.reason === "stopped" ? HUB_CLEAN_EXIT_MS : OFFLINE_EXIT_MS, true);
+    }
+  });
+  await listen<ControlFrame>("hub-control-frame", ({ payload }) => {
+    if (closing || !payload) return;
+    if (controlChannel === "dsh" && presenter?.busy) {
+      void invoke("hub_ack_control", {
+        ack: {
+          controlVersion: 1,
+          leaseId: payload.leaseId,
+          commandId: payload.commandId,
+          status: "rejected",
+          reason: "unavailable",
+        },
+      }).catch(() => {});
+      return;
+    }
+    if (payload.kind === "acquire" && !presenter?.busy) controlChannel = "hub";
+    presenter?.receive(payload);
+  });
+
+  const existingHubSources = await invoke<HubSourceSummary[]>("hub_active_sources")
+    .then(value => (Array.isArray(value) ? value : []))
+    .catch(() => [] as HubSourceSummary[]);
+  if (existingHubSources.length > 0) {
+    sources.seedHubSources(existingHubSources);
+  }
 
   const connectUrls = (urls: string[] | null | undefined) => {
     if (closing || !urls) return;
@@ -518,7 +646,7 @@ export async function startPet(): Promise<void> {
         // A valid deep link represents a DSH instance that should be reachable.
         // Start the fail-closed lifetime here so an initial connection failure
         // cannot leave an invisible tray process running forever.
-        beginOfflineCountdown();
+        if (sources.hubCount === 0) beginOfflineCountdown();
         return;
       } catch {
         // Invalid manually triggered links are ignored without exposing them.
@@ -536,6 +664,10 @@ export async function startPet(): Promise<void> {
   earlyUrls.clear();
   connectLive = connectUrls;
   connectUrls(await getCurrent());
+  const launchMode = await invoke<string>("get_launch_mode").catch(() => "manual");
+  if (!connected && !offlineTimer && launchMode === "agent") {
+    beginOfflineCountdown(AGENT_LAUNCH_GRACE_MS, true);
+  }
 
   const restorePosition = async (primary = false) => {
     cancelClick(); quickMenu?.close(); visitorToolbar?.clear();
@@ -564,15 +696,29 @@ export async function startPet(): Promise<void> {
     syncRendering();
   });
   ui=await invoke<PetUiState>("get_pet_ui_state");pausedByTray=ui.paused;syncRendering();
+  const openActiveAgent = async () => {
+    if (latestSelection?.channel === "hub" && latestSelection.hubSourceId) {
+      await invoke("hub_focus_source", { sourceId: latestSelection.hubSourceId });
+      return;
+    }
+    if (connection && dshConnected) {
+      await openDisplayedDsh(
+        connection,
+        latestSnapshot?.session?.ref,
+        controlChannel === "dsh" ? presenter?.owner?.leaseId : undefined,
+      );
+    }
+  };
   quickMenu=await createPetQuickMenu(createQuickMenu,{
     readSettings:()=>settings,readUi:()=>ui,
-    controlOwner:()=>presenter?.owner?settings.preferences.privacyMode?"DSH":presenter.owner.title:undefined,releaseControl:async()=>{await presenter?.release();},
+    controlOwner:()=>presenter?.owner?settings.preferences.privacyMode?(latestSelection?.sourceName??"Agent"):presenter.owner.title:undefined,releaseControl:async()=>{await presenter?.release();},
     patch:async patch=>{await presenter?.release();await invoke("patch_preferences",{patch});},
     pause:async paused=>{await presenter?.release();await invoke("set_pet_paused",{paused});},
     hide:async()=>{await presenter?.release();await invoke("set_pet_visible",{visible:false});},
     restorePosition:()=>restorePosition(),
     openSettings:async()=>{await presenter?.release();await invoke("open_settings");},
-    openDsh:async()=>{if(connection&&connected)await openDisplayedDsh(connection,latestSnapshot?.session?.ref,presenter?.owner?.leaseId);},
+    openDsh:openActiveAgent,
+    openLabel:()=>latestSelection?.channel==="hub"&&latestSelection.sourceName?format("切换到 {agent}",{agent:latestSelection.sourceName}):t("打开当前会话 / DSH"),
     selectModel:async modelId=>{await presenter?.release("model-changed");await invoke("select_model",{modelId});},
   });
   quickMenu.element.addEventListener("starlite-menu-change",syncMenuSurface);
@@ -615,12 +761,18 @@ export async function startPet(): Promise<void> {
       controller?.refreshInteractionMask?.();updateMenuRegion();
     }).catch(()=>{});
   },()=>{
+    if(!connected)return;
+    const selection=latestSelection;
     const ref=latestSnapshot?.session?.ref;
-    const lease=presenter?.owner?.leaseId;
-    if(!connected||!connection)return;
-    void openDisplayedDsh(connection,ref,lease).catch(()=>{
+    void openActiveAgent().catch(()=>{
       // Preserve the session's authored bubble while it owns presentation.
-      if(!presenter?.busy&&settings.preferences.bubblesVisible!==false&&latestSnapshot?.session?.ref===ref&&!latestSnapshot?.inputRequest){renderPlainBubble(bubble,ref?t("暂时无法打开 DSH 会话"):t("暂时无法打开 DSH"),"notice",settings.preferences.privacyMode?"DSH":latestSnapshot?.session?.title);updateRegion();}
+      if(!presenter?.busy&&settings.preferences.bubblesVisible!==false&&latestSnapshot?.session?.ref===ref&&!latestSnapshot?.inputRequest){
+        const isHub=selection?.channel==="hub"&&Boolean(selection.sourceName);
+        const noticeText=isHub?format("暂时无法切换到 {agent}",{agent:selection!.sourceName!}):ref?t("暂时无法打开 DSH 会话"):t("暂时无法打开 DSH");
+        const title=settings.preferences.privacyMode?(selection?.sourceName??"DSH"):latestSnapshot?.session?.title;
+        renderPlainBubble(bubble,noticeText,"notice",title);
+        updateRegion();
+      }
     });
   });
   await keepWindowVisible(window,viewport.modelRect,()=>restorePosition(true));

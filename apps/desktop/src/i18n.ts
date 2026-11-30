@@ -298,4 +298,11 @@ export const EN: Readonly<Record<string, string>> = {
   "隐藏会话标题、正文、交互问题和费用，仅显示状态。": "Hide session titles, content, questions, and billing. Show status only.",
   "精简：会话标题和状态": "Compact: session title and status",
   "详细：会话标题和内容": "Detailed: session title and content",
+  "关闭后保留动画；输入题请在对应 Agent 中回答。": "Keep animations when off; answer prompts in your Agent.",
+  "发生错误，请查看 {agent}": "An error occurred. Check {agent}.",
+  "任务被阻塞，请查看 {agent}": "Task blocked. Check {agent}.",
+  "等待确认，请查看 {agent}": "Awaiting confirmation. Check {agent}.",
+  "切换到 {agent}": "Switch to {agent}",
+  "暂时无法切换到 {agent}": "Could not switch to {agent}",
+  "StarLite · 等待连接": "StarLite · Waiting to connect",
 };

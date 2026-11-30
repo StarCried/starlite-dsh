@@ -10,7 +10,7 @@ function fixture(next=settings){
 
 it("offers only approved quick controls and keeps application actions outside interaction toggles",()=>{
   const f=fixture(),items=f.menu.tabs.flatMap(tab=>tab.items);
-  expect(f.menu.tabs.map(tab=>tab.label)).toEqual(["显示","互动","DSH"]);
+  expect(f.menu.tabs.map(tab=>tab.label)).toEqual(["显示","互动","Agent"]);
   expect(items.map(item=>item.id)).toEqual(["size","reset-size","position","fps","performance","environment-lighting","environment-strength","pointer","bubbles","pause","hide","bubble-mode","privacy","session-control","open-dsh","settings"]);
   expect(items.some(item=>/偶发|点击回应|查看费用/u.test(item.label))).toBe(false);
 });

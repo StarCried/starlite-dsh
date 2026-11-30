@@ -215,9 +215,18 @@ enum AckEvent {
     Done(ControlResult),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopAgentPresence {
+    pub agent: String,
+    pub name: String,
+    pub can_focus: bool,
+}
+
 #[derive(Default)]
 struct HubInner {
     sources: HashMap<String, HubSourceRecord>,
+    desktop_agents: Vec<DesktopAgentPresence>,
     desktop: Option<ControlDesktopReportPayload>,
     external_control_busy: bool,
     owner: Option<ControlLease>,
@@ -241,6 +250,7 @@ pub struct HubServer {
     pub port: u16,
     pub token: String,
     descriptor_path: Option<PathBuf>,
+    scan_desktop: bool,
     shutdown: Arc<AtomicBool>,
     inner: Arc<Mutex<HubInner>>,
     emitter: Arc<dyn HubEmitter>,
@@ -309,12 +319,22 @@ impl HubServer {
             write_descriptor(path, &descriptor)?;
         }
 
+        let scan_desktop = descriptor_path.is_some();
+        let initial_desktop_agents = if scan_desktop {
+            detect_running_desktop_agents()
+        } else {
+            Vec::new()
+        };
         let server = Arc::new(Self {
             port,
             token,
             descriptor_path,
+            scan_desktop,
             shutdown: Arc::new(AtomicBool::new(false)),
-            inner: Arc::new(Mutex::new(HubInner::default())),
+            inner: Arc::new(Mutex::new(HubInner {
+                desktop_agents: initial_desktop_agents,
+                ..HubInner::default()
+            })),
             emitter,
         });
 
@@ -453,6 +473,61 @@ impl HubServer {
                 can_focus: source.window_pid.or(source.pid).is_some(),
             })
             .collect()
+    }
+
+    pub fn desktop_agents(&self) -> Vec<DesktopAgentPresence> {
+        let Ok(inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        inner.desktop_agents.clone()
+    }
+
+    fn refresh_desktop_agents(&self) {
+        if !self.scan_desktop {
+            return;
+        }
+        let next = detect_running_desktop_agents();
+        let changed = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            if inner.desktop_agents == next {
+                false
+            } else {
+                inner.desktop_agents = next.clone();
+                true
+            }
+        };
+        if changed {
+            self.emitter.emit_json(
+                "hub-desktop-agents",
+                serde_json::to_value(next).unwrap_or(Value::Null),
+            );
+        }
+    }
+
+    pub fn focus_agent(&self, agent: &str) -> Result<(), String> {
+        let mut hints = ProcessFocusHints::default();
+        if let Ok(inner) = self.inner.lock() {
+            for source in inner.sources.values() {
+                if source.agent != agent {
+                    continue;
+                }
+                let mut seeds = Vec::new();
+                if let Some(pid) = source.window_pid {
+                    seeds.push(pid);
+                }
+                if let Some(pid) = source.pid {
+                    if !seeds.contains(&pid) {
+                        seeds.push(pid);
+                    }
+                }
+                let live_hints = resolve_focus_hints(&seeds);
+                hints = merge_focus_hints(hints, &live_hints);
+                hints = merge_focus_hints(hints, &source.focus_hints);
+            }
+        }
+        focus_agent_window(&hints, agent)
     }
 
     pub fn focus_source(&self, source_id: &str) -> Result<(), String> {
@@ -1209,6 +1284,7 @@ fn watchdog_loop(server: Arc<HubServer>) {
             break;
         }
         server.sweep_expired();
+        server.refresh_desktop_agents();
     }
 }
 
@@ -1859,10 +1935,107 @@ fn merge_focus_hints(
 
 fn known_agent_fallback_exes(agent: &str) -> &'static [&'static str] {
     match agent {
+        "dsh" => &["deepseek harness.exe", "dsh.exe"],
         "codex" => &["chatgpt.exe", "codex.exe"],
         "antigravity" => &["antigravity.exe"],
         _ => &[],
     }
+}
+
+#[cfg(windows)]
+fn is_codex_process_path(pid: u32) -> bool {
+    query_process_image_path(pid)
+        .map(|p| {
+            let lower = p.to_string_lossy().to_ascii_lowercase();
+            lower.contains("openai.codex") || lower.ends_with("\\codex.exe")
+        })
+        .unwrap_or(true)
+}
+
+#[cfg(windows)]
+fn is_agent_integrated(agent: &str) -> bool {
+    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
+        return false;
+    };
+    match agent {
+        "dsh" => {
+            let profiles = home.join(".dsh").join("profiles");
+            if let Ok(entries) = std::fs::read_dir(&profiles) {
+                for entry in entries.flatten() {
+                    if entry
+                        .path()
+                        .join("node_modules")
+                        .join("dsh-starlite")
+                        .exists()
+                    {
+                        return true;
+                    }
+                }
+            }
+            home.join(".dsh").join("plugins").join("dsh-starlite").exists()
+        }
+        "codex" => {
+            let codex_home = std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| home.join(".codex"));
+            for file in ["config.toml", "hooks.json"] {
+                if let Ok(text) = std::fs::read_to_string(codex_home.join(file)) {
+                    if text.to_ascii_lowercase().contains("starlite") {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        "antigravity" => home
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("starlite")
+            .exists(),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn detect_running_desktop_agents() -> Vec<DesktopAgentPresence> {
+    let table = snapshot_processes();
+    let mut out = Vec::new();
+    let has_dsh = table
+        .values()
+        .any(|(_, exe)| matches!(exe.as_str(), "deepseek harness.exe" | "dsh.exe"));
+    if has_dsh && is_agent_integrated("dsh") {
+        out.push(DesktopAgentPresence {
+            agent: "dsh".into(),
+            name: "DSH".into(),
+            can_focus: true,
+        });
+    }
+    let has_codex = table.iter().any(|(&pid, (_, exe))| {
+        exe == "codex.exe" || (exe == "chatgpt.exe" && is_codex_process_path(pid))
+    });
+    if has_codex && is_agent_integrated("codex") {
+        out.push(DesktopAgentPresence {
+            agent: "codex".into(),
+            name: "Codex".into(),
+            can_focus: true,
+        });
+    }
+    let has_ag = table.values().any(|(_, exe)| exe == "antigravity.exe");
+    if has_ag && is_agent_integrated("antigravity") {
+        out.push(DesktopAgentPresence {
+            agent: "antigravity".into(),
+            name: "Antigravity".into(),
+            can_focus: true,
+        });
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn detect_running_desktop_agents() -> Vec<DesktopAgentPresence> {
+    Vec::new()
 }
 
 #[cfg(windows)]
@@ -1980,11 +2153,26 @@ fn focus_agent_window(hints: &ProcessFocusHints, agent: &str) -> Result<(), Stri
     // Pass 3: known desktop host executable fallback when transient hook parents already exited.
     if chosen.is_none() {
         for &exe in known_agent_fallback_exes(agent) {
-            if let Some(found) = windows
-                .iter()
-                .find(|(w_pid, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
-                .copied()
-            {
+            let found = if agent == "codex" && exe == "chatgpt.exe" {
+                windows
+                    .iter()
+                    .find(|(w_pid, _)| {
+                        table.get(w_pid).is_some_and(|(_, name)| name == exe)
+                            && is_codex_process_path(*w_pid)
+                    })
+                    .or_else(|| {
+                        windows
+                            .iter()
+                            .find(|(w_pid, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
+                    })
+                    .copied()
+            } else {
+                windows
+                    .iter()
+                    .find(|(w_pid, _)| table.get(w_pid).is_some_and(|(_, name)| name == exe))
+                    .copied()
+            };
+            if let Some(found) = found {
                 chosen = Some(found);
                 break;
             }
@@ -2067,12 +2255,29 @@ pub fn hub_active_sources(app: AppHandle) -> Vec<HubSourceSummary> {
 }
 
 #[tauri::command]
+pub fn hub_desktop_agents(app: AppHandle) -> Vec<DesktopAgentPresence> {
+    app.state::<HubState>()
+        .current()
+        .map(|server| server.desktop_agents())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
 pub fn hub_focus_source(app: AppHandle, source_id: String) -> Result<(), String> {
     let server = app
         .state::<HubState>()
         .current()
         .ok_or("hub unavailable")?;
     server.focus_source(&source_id)
+}
+
+#[tauri::command]
+pub fn hub_focus_agent(app: AppHandle, agent: String) -> Result<(), String> {
+    let server = app
+        .state::<HubState>()
+        .current()
+        .ok_or("hub unavailable")?;
+    server.focus_agent(&agent)
 }
 
 #[tauri::command]
@@ -2166,7 +2371,7 @@ fn detect_foreground_agents(sources: &[(String, ProcessFocusHints)]) -> Vec<Stri
     if matches!(fg_exe, "deepseek harness.exe" | "dsh.exe") {
         push("dsh");
     }
-    if matches!(fg_exe, "chatgpt.exe" | "codex.exe") {
+    if fg_exe == "codex.exe" || (fg_exe == "chatgpt.exe" && is_codex_process_path(fg_pid)) {
         push("codex");
     }
     if fg_exe == "antigravity.exe" {
@@ -2358,27 +2563,28 @@ fn resolve_single_agent_icon(
     }
 
     for exe_path in &candidate_exes {
-        if let Some(exe_dir) = exe_path.parent() {
-            // Check MSIX `..\assets\` unplated dark/light tile icons (e.g. OpenAI Codex).
-            if let Some(pkg_root) = exe_dir.parent() {
-                let assets_dir = pkg_root.join("assets");
-                if assets_dir.is_dir() {
-                    let dark = png_file_to_data_url(
-                        &assets_dir.join("Square44x44Logo.targetsize-64_altform-unplated.png"),
-                    )
-                    .or_else(|| png_file_to_data_url(&assets_dir.join("Square44x44Logo.png")));
-                    let light = png_file_to_data_url(
-                        &assets_dir.join("Square44x44Logo.targetsize-64_altform-lightunplated.png"),
-                    )
-                    .or_else(|| dark.clone());
-                    if let (Some(dark_url), Some(light_url)) = (dark, light) {
-                        return Some(AgentIconAsset {
-                            dark_url,
-                            light_url,
-                        });
-                    }
+        // Check MSIX `assets\` unplated dark/light tile icons across up to 3 ancestor dirs
+        // (covers both `OpenAI.Codex_*\app\ChatGPT.exe` and `OpenAI.Codex_*\app\resources\codex.exe`).
+        for ancestor in exe_path.ancestors().skip(1).take(3) {
+            let assets_dir = ancestor.join("assets");
+            if assets_dir.is_dir() {
+                let dark = png_file_to_data_url(
+                    &assets_dir.join("Square44x44Logo.targetsize-64_altform-unplated.png"),
+                )
+                .or_else(|| png_file_to_data_url(&assets_dir.join("Square44x44Logo.png")));
+                let light = png_file_to_data_url(
+                    &assets_dir.join("Square44x44Logo.targetsize-64_altform-lightunplated.png"),
+                )
+                .or_else(|| dark.clone());
+                if let (Some(dark_url), Some(light_url)) = (dark, light) {
+                    return Some(AgentIconAsset {
+                        dark_url,
+                        light_url,
+                    });
                 }
             }
+        }
+        if let Some(exe_dir) = exe_path.parent() {
             // Check Electron `resources\icon.png`.
             let electron_png = exe_dir.join("resources").join("icon.png");
             if let Some(url) = png_file_to_data_url(&electron_png) {

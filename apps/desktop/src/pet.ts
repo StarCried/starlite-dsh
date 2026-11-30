@@ -13,7 +13,7 @@ import {parsePetConnectionUrl, type ControlDesktopReport, type ControlFrame} fro
 import type { PetSnapshot, WidgetController } from "./vendor-types.js";
 import type { DesktopSettings, ModelAdjustments } from "./types.js";
 import { StatusConnection } from "./connection.js";
-import { MultiSourceAggregator, type AgentPresence, type AggregatedSelection, type HubSourceSummary, type HubStateEvent } from "./multi-source.js";
+import { MultiSourceAggregator, type AgentPresence, type AggregatedSelection, type DesktopAgentPresence, type HubSourceSummary, type HubStateEvent } from "./multi-source.js";
 import { AGENT_BAR_RESERVE, PetAgentBar } from "./agent-bar.js";
 import { applyResolvedAgentIcons, missingAgentIconIds, type AgentIconUrls } from "./agent-icons.js";
 import { createModelSlot, createQuickMenu, createVisitorToolbar, loadModelDragGesture, mountModel } from "./renderer.js";
@@ -309,10 +309,7 @@ export async function startPet(): Promise<void> {
     if (!missing.length) return;
     void Promise.resolve(
       invoke<Record<string, AgentIconUrls>>("get_agent_icons", {
-        agents: missing.map(id => ({
-          id,
-          sourceId: online.find(a => a.id === id)?.hubSourceId ?? null,
-        })),
+        agents: missing,
       }),
     )
       .then(assets => {
@@ -692,7 +689,7 @@ export async function startPet(): Promise<void> {
         controlChannel = undefined;
       }
       sources.setDshConnected(false);
-      if (sources.hubCount === 0) {
+      if (sources.hubCount === 0 && !sources.hasOtherDesktopAgents("dsh")) {
         beginOfflineCountdown();
       } else {
         fees.cancel();
@@ -707,7 +704,7 @@ export async function startPet(): Promise<void> {
         controlChannel = undefined;
       }
       sources.setDshConnected(false);
-      if (sources.hubCount > 0) {
+      if (sources.hubCount > 0 || sources.hasOtherDesktopAgents("dsh")) {
         fees.cancel();
         syncRendering();
         return;
@@ -729,8 +726,15 @@ export async function startPet(): Promise<void> {
   await listen<{ sourceId: string; reason: "stopped" | "expired" }>("hub-source-removed", ({ payload }) => {
     if (closing || !payload) return;
     sources.removeHubSource(payload.sourceId);
-    if (!dshConnected && sources.hubCount === 0) {
+    if (!dshConnected && sources.hubCount === 0 && sources.desktopAgentCount === 0) {
       beginOfflineCountdown(payload.reason === "stopped" ? HUB_CLEAN_EXIT_MS : OFFLINE_EXIT_MS, true);
+    }
+  });
+  await listen<DesktopAgentPresence[]>("hub-desktop-agents", ({ payload }) => {
+    if (closing || !Array.isArray(payload)) return;
+    sources.setDesktopAgents(payload);
+    if (connected && !dshConnected && sources.hubCount === 0 && sources.desktopAgentCount === 0) {
+      beginOfflineCountdown(HUB_CLEAN_EXIT_MS, true);
     }
   });
   await listen<ControlFrame>("hub-control-frame", ({ payload }) => {
@@ -756,6 +760,12 @@ export async function startPet(): Promise<void> {
     .catch(() => [] as HubSourceSummary[]);
   if (existingHubSources.length > 0) {
     sources.seedHubSources(existingHubSources);
+  }
+  const existingDesktopAgents = await invoke<DesktopAgentPresence[]>("hub_desktop_agents")
+    .then(value => (Array.isArray(value) ? value : []))
+    .catch(() => [] as DesktopAgentPresence[]);
+  if (existingDesktopAgents.length > 0) {
+    sources.setDesktopAgents(existingDesktopAgents);
   }
 
   const connectUrls = (urls: string[] | null | undefined) => {
@@ -823,15 +833,15 @@ export async function startPet(): Promise<void> {
     const ref = target.sessionRef ?? latestSnapshot?.session?.ref;
     sources?.markAgentRead(target.id);
     const action =
-      target.id !== "dsh" && target.hubSourceId
-        ? invoke("hub_focus_source", { sourceId: target.hubSourceId })
-        : connection && dshConnected
-          ? openDisplayedDsh(
-              connection,
-              ref,
-              controlChannel === "dsh" ? presenter?.owner?.leaseId : undefined,
-            )
-          : Promise.resolve();
+      target.id === "dsh" && connection && dshConnected
+        ? openDisplayedDsh(
+            connection,
+            ref,
+            controlChannel === "dsh" ? presenter?.owner?.leaseId : undefined,
+          )
+        : target.hubSourceId
+          ? invoke("hub_focus_source", { sourceId: target.hubSourceId })
+          : invoke("hub_focus_agent", { agent: target.id });
     void action.catch(() => {
       // Preserve the session's authored bubble while it owns presentation.
       if (!presenter?.busy && settings.preferences.bubblesVisible !== false && !latestSnapshot?.inputRequest) {

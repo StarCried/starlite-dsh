@@ -346,4 +346,44 @@ describe("MultiSourceAggregator & PetAgentBar", () => {
     expect(output.querySelector(".bubble-title")?.getAttribute("data-icon-only")).toBe("true");
     expect(output.querySelector(".bubble-content")?.textContent).toBe("Awaiting confirmation. Check Antigravity.");
   });
+
+  it("merges running desktop Agents so idle Codex and already-open DSH stay visible and preserve unread badges", () => {
+    const { clock } = makeClock();
+    const aggregator = new MultiSourceAggregator(() => {}, clock);
+
+    aggregator.setDesktopAgents([
+      { agent: "dsh", name: "DSH", canFocus: true },
+      { agent: "codex", name: "Codex", canFocus: true },
+      { agent: "antigravity", name: "Antigravity", canFocus: true },
+    ]);
+    expect(aggregator.onlineAgents().map(a => a.id)).toEqual(["dsh", "codex", "antigravity"]);
+
+    // Codex finishes a turn via transient Hub hook, then its transient Hub source expires.
+    aggregator.updateHubEvent({
+      sourceId: SRC_CODEX,
+      agent: "codex",
+      name: "Codex",
+      persistent: false,
+      canFocus: true,
+      state: "completed",
+      sessionTitle: "修复图标检测",
+      emittedAt: 10_200,
+    });
+    expect(aggregator.onlineAgents().find(a => a.id === "codex")?.unread).toBe("completed");
+
+    aggregator.removeHubSource(SRC_CODEX);
+    // Codex Desktop is still running -> stays visible in the bar and keeps its unread red dot!
+    const codex = aggregator.onlineAgents().find(a => a.id === "codex");
+    expect(codex).toBeDefined();
+    expect(codex?.unread).toBe("completed");
+    expect(aggregator.preferredDoubleClickAgent()?.id).toBe("codex");
+
+    // Closing Codex Desktop removes it cleanly.
+    aggregator.setDesktopAgents([
+      { agent: "dsh", name: "DSH", canFocus: true },
+      { agent: "antigravity", name: "Antigravity", canFocus: true },
+    ]);
+    expect(aggregator.onlineAgents().map(a => a.id)).toEqual(["dsh", "antigravity"]);
+    aggregator.destroy();
+  });
 });

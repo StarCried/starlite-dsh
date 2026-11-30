@@ -59,6 +59,12 @@ export interface HubSourceSummary {
   readonly canFocus: boolean;
 }
 
+export interface DesktopAgentPresence {
+  readonly agent: string;
+  readonly name: string;
+  readonly canFocus: boolean;
+}
+
 export interface AggregatedSelection {
   readonly snapshot: PetSnapshot;
   readonly channel: "dsh" | "hub" | undefined;
@@ -128,6 +134,7 @@ export class MultiSourceAggregator {
   readonly #clock: MultiSourceClock;
   readonly #onChange: (selection: AggregatedSelection) => void;
   readonly #hub = new Map<string, HubEntry>();
+  readonly #desktopAgents = new Map<string, DesktopAgentPresence>();
   readonly #agentMeta = new Map<string, AgentMeta>();
   readonly #foregroundAgents = new Set<string>();
   #dshConnected = false;
@@ -152,8 +159,28 @@ export class MultiSourceAggregator {
     return this.#hub.size;
   }
 
+  get desktopAgentCount(): number {
+    return this.#desktopAgents.size;
+  }
+
+  hasOtherDesktopAgents(excludeId: string): boolean {
+    for (const id of this.#desktopAgents.keys()) {
+      if (id !== excludeId) return true;
+    }
+    return false;
+  }
+
   get hasDsh(): boolean {
     return this.#dshConnected;
+  }
+
+  setDesktopAgents(agents: readonly DesktopAgentPresence[]): AggregatedSelection {
+    this.#desktopAgents.clear();
+    for (const agent of agents) {
+      if (!agent?.agent) continue;
+      this.#desktopAgents.set(agent.agent, agent);
+    }
+    return this.#emit();
   }
 
   setDshConnected(connected: boolean): AggregatedSelection {
@@ -315,6 +342,7 @@ export class MultiSourceAggregator {
       this.#latchTimer = undefined;
     }
     this.#hub.clear();
+    this.#desktopAgents.clear();
     this.#agentMeta.clear();
     this.#foregroundAgents.clear();
     this.#dshConnected = false;
@@ -416,6 +444,17 @@ export class MultiSourceAggregator {
           canFocus: prev.canFocus || entry.canFocus,
         });
       }
+    }
+
+    for (const desktop of this.#desktopAgents.values()) {
+      if (grouped.has(desktop.agent)) continue;
+      grouped.set(desktop.agent, {
+        id: desktop.agent,
+        name: desktop.name,
+        state: "idle",
+        canFocus: desktop.canFocus,
+        emittedAt: 0,
+      });
     }
 
     return grouped;

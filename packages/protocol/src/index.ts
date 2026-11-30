@@ -1,9 +1,11 @@
 export { parseBillingSnapshot, BILLING_REQUEST_TIMEOUT_MS } from "./billing.js";
 export type { BillingCurrency, BillingWallet, BillingSnapshot } from "./billing.js";
 export * from "./control.js";
+export * from "./hub.js";
 export { ACTIVITIES, MAX_INTERACTION_BYTES, isOpaqueRef, parsePetSession, parsePetInteraction, parsePetAnswer } from "./interaction.js";
 export type { PetActivity, PetSession, PetQuestion, PetQuestionWait, PetInteraction, PetAnswer } from "./interaction.js";
 import { ACTIVITIES, isOpaqueRef, parsePetSession, type PetActivity, type PetSession } from "./interaction.js";
+import { parsePetSource, type PetSource } from "./hub.js";
 
 export const PET_PROTOCOL_VERSION = 1 as const;
 export const DEFAULT_BUBBLE_GRAPHEMES = 120;
@@ -45,6 +47,7 @@ export interface PetSnapshot {
   session?: PetSession;
   activity?: PetActivity;
   inputRequest?: string;
+  source?: PetSource;
 }
 
 export interface PetStateSource {
@@ -58,7 +61,7 @@ export interface PetConnectionDescriptor {
   readonly instanceId: string;
 }
 
-/** Strictly validates the one deep-link shape emitted by a local DSH Host. */
+/** Strictly validates the connection deep-link shape emitted by a local Host. */
 export function parsePetConnectionUrl(rawUrl: string): PetConnectionDescriptor {
   let url: URL;
   try {
@@ -67,7 +70,7 @@ export function parsePetConnectionUrl(rawUrl: string): PetConnectionDescriptor {
     throw new Error("pet connection URL is invalid");
   }
   if (
-    url.protocol !== "dsh-inochi2d-pet:" ||
+    (url.protocol !== "dsh-inochi2d-pet:" && url.protocol !== "starlite:") ||
     url.hostname !== "connect" ||
     (url.pathname !== "" && url.pathname !== "/") ||
     url.username !== "" ||
@@ -159,6 +162,7 @@ export function parsePetSnapshot(value: unknown): PetSnapshot {
   }
   const bubble = value.bubble === undefined ? undefined : parseBubble(value.bubble);
   const session = value.session === undefined ? undefined : parsePetSession(value.session);
+  const source = value.source === undefined ? undefined : parsePetSource(value.source);
   if(value.activity!==undefined && !(ACTIVITIES as readonly unknown[]).includes(value.activity))throw Error("invalid activity");
   if(value.inputRequest!==undefined && (!session||!isOpaqueRef(value.inputRequest)))throw Error("invalid input reference");
   return {
@@ -170,6 +174,7 @@ export function parsePetSnapshot(value: unknown): PetSnapshot {
     ...(session ? {session}:{}),
     ...(value.activity===undefined?{}:{activity:value.activity as PetActivity}),
     ...(value.inputRequest===undefined?{}:{inputRequest:value.inputRequest as string}),
+    ...(source ? { source } : {}),
   };
 }
 

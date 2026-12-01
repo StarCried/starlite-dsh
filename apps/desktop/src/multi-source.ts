@@ -26,6 +26,7 @@ export interface AgentPresence {
   readonly id: string;
   readonly name: string;
   readonly state: PetState;
+  readonly working: boolean;
   readonly sessionTitle?: string | undefined;
   readonly sessionRef?: string | undefined;
   readonly hubSourceId?: string | undefined;
@@ -91,12 +92,16 @@ interface HubEntry {
   latchUntil?: number | undefined;
 }
 
+interface UnreadSessionEntry {
+  kind: "completed" | "attention";
+  at: number;
+}
+
 interface AgentMeta {
   firstSeenOrder: number;
-  lastState: PetState;
+  lastStateBySession: Map<string, PetState>;
+  unreadSessions: Map<string, UnreadSessionEntry>;
   lastSessionTitle?: string | undefined;
-  unread: AgentUnreadKind;
-  unreadAt: number;
   lastCompletedAt: number;
   lastActiveAt: number;
 }
@@ -123,6 +128,39 @@ function unreadKindForState(state: PetState): AgentUnreadKind {
   if (state === "completed") return "completed";
   if (state === "approval" || state === "error" || state === "blocked") return "attention";
   return "none";
+}
+
+function isWorkingState(state: PetState): boolean {
+  return state === "thinking" || state === "working";
+}
+
+function isPreviewableState(state: PetState): boolean {
+  return (
+    state === "thinking" ||
+    state === "working" ||
+    state === "approval" ||
+    state === "blocked" ||
+    state === "error"
+  );
+}
+
+function summarizeUnread(unreadSessions: ReadonlyMap<string, UnreadSessionEntry>): {
+  unread: AgentUnreadKind;
+  unreadAt: number;
+} {
+  if (unreadSessions.size === 0) return { unread: "none", unreadAt: 0 };
+  let attentionAt = 0;
+  let completedAt = 0;
+  for (const entry of unreadSessions.values()) {
+    if (entry.kind === "attention") {
+      if (entry.at >= attentionAt) attentionAt = entry.at;
+    } else if (entry.at >= completedAt) {
+      completedAt = entry.at;
+    }
+  }
+  if (attentionAt > 0) return { unread: "attention", unreadAt: attentionAt };
+  if (completedAt > 0) return { unread: "completed", unreadAt: completedAt };
+  return { unread: "none", unreadAt: 0 };
 }
 
 /**
@@ -261,9 +299,8 @@ export class MultiSourceAggregator {
     for (const id of agentIds) {
       this.#foregroundAgents.add(id);
       const meta = this.#agentMeta.get(id);
-      if (meta && meta.unread !== "none") {
-        meta.unread = "none";
-        meta.unreadAt = 0;
+      if (meta && meta.unreadSessions.size > 0) {
+        meta.unreadSessions.clear();
         changed = true;
       }
     }
@@ -275,16 +312,15 @@ export class MultiSourceAggregator {
 
   markAgentRead(agentId: string): boolean {
     const meta = this.#agentMeta.get(agentId);
-    if (!meta || meta.unread === "none") return false;
-    meta.unread = "none";
-    meta.unreadAt = 0;
+    if (!meta || meta.unreadSessions.size === 0) return false;
+    meta.unreadSessions.clear();
     this.#onChange(this.#select(this.#clock.now()));
     return true;
   }
 
   hasUnreadAgents(): boolean {
     for (const meta of this.#agentMeta.values()) {
-      if (meta.unread !== "none") return true;
+      if (meta.unreadSessions.size > 0) return true;
     }
     return false;
   }
@@ -293,6 +329,48 @@ export class MultiSourceAggregator {
     const now = this.#clock.now();
     this.#reconcileAgentMeta(now);
     return this.#buildAgentPresences(now);
+  }
+
+  /**
+   * Returns a read-only preview snapshot for the specified Agent when it has at
+   * least one actively working or attention-needing session (never idle or
+   * completed-only). Hovering an Agent icon uses this to preview that Agent's
+   * live bubble without mutating aggregator sequence numbers or triggering
+   * interactive question RPCs.
+   */
+  snapshotForAgent(agentId: string): PetSnapshot | undefined {
+    const now = this.#clock.now();
+    if (agentId === "dsh" && this.#dshConnected && this.#dshSnapshot) {
+      const snap = this.#dshSnapshot;
+      if (isPreviewableState(snap.state)) {
+        return {
+          protocolVersion: snap.protocolVersion,
+          sequence: 0,
+          emittedAt: snap.emittedAt,
+          state: snap.state,
+          ...(snap.bubble ? { bubble: snap.bubble } : {}),
+          ...(snap.session ? { session: snap.session } : {}),
+          ...(snap.activity ? { activity: snap.activity } : {}),
+          source: snap.source ?? DSH_SOURCE,
+        };
+      }
+    }
+
+    let best: { priority: number; emittedAt: number; snapshot: PetSnapshot } | undefined;
+    for (const entry of this.#hub.values()) {
+      if (entry.agent !== agentId) continue;
+      const built = this.#buildHubSnapshot(entry, now, 0);
+      if (!isPreviewableState(built.state)) continue;
+      const priority = STATE_PRIORITY[built.state];
+      if (
+        !best ||
+        priority > best.priority ||
+        (priority === best.priority && entry.emittedAt >= best.emittedAt)
+      ) {
+        best = { priority, emittedAt: entry.emittedAt, snapshot: built.snapshot };
+      }
+    }
+    return best?.snapshot;
   }
 
   /**
@@ -364,6 +442,8 @@ export class MultiSourceAggregator {
       id: string;
       name: string;
       state: PetState;
+      working: boolean;
+      sessions: Map<string, PetState>;
       sessionTitle?: string | undefined;
       sessionRef?: string | undefined;
       hubSourceId?: string | undefined;
@@ -377,6 +457,8 @@ export class MultiSourceAggregator {
         id: string;
         name: string;
         state: PetState;
+        working: boolean;
+        sessions: Map<string, PetState>;
         sessionTitle?: string | undefined;
         sessionRef?: string | undefined;
         hubSourceId?: string | undefined;
@@ -387,10 +469,14 @@ export class MultiSourceAggregator {
 
     if (this.#dshConnected) {
       const snap = this.#dshSnapshot;
+      const state: PetState = snap?.state ?? "idle";
+      const sessionKey = snap?.session?.ref ?? "__dsh__";
       grouped.set("dsh", {
         id: "dsh",
         name: snap?.source?.name ?? "DSH",
-        state: snap?.state ?? "idle",
+        state,
+        working: isWorkingState(state),
+        sessions: new Map([[sessionKey, state]]),
         sessionTitle: snap?.session?.title,
         sessionRef: snap?.session?.ref,
         canFocus: true,
@@ -407,6 +493,8 @@ export class MultiSourceAggregator {
           id: entry.agent,
           name: entry.name,
           state,
+          working: isWorkingState(state),
+          sessions: new Map([[entry.sourceId, state]]),
           sessionTitle: entry.sessionTitle,
           hubSourceId: entry.sourceId,
           canFocus: entry.canFocus,
@@ -414,6 +502,8 @@ export class MultiSourceAggregator {
         });
         continue;
       }
+      prev.sessions.set(entry.sourceId, state);
+      const working = prev.working || isWorkingState(state);
       const outranks =
         STATE_PRIORITY[state] > STATE_PRIORITY[prev.state] ||
         (STATE_PRIORITY[state] === STATE_PRIORITY[prev.state] && entry.emittedAt >= prev.emittedAt);
@@ -432,6 +522,8 @@ export class MultiSourceAggregator {
           id: entry.agent,
           name: entry.name,
           state,
+          working,
+          sessions: prev.sessions,
           sessionTitle: entry.sessionTitle ?? prev.sessionTitle,
           hubSourceId: bestFocusSourceId,
           canFocus: prev.canFocus || entry.canFocus,
@@ -440,6 +532,7 @@ export class MultiSourceAggregator {
       } else {
         grouped.set(entry.agent, {
           ...prev,
+          working,
           sessionTitle: prev.sessionTitle ?? entry.sessionTitle,
           hubSourceId: bestFocusSourceId,
           canFocus: prev.canFocus || entry.canFocus,
@@ -453,6 +546,8 @@ export class MultiSourceAggregator {
         id: desktop.agent,
         name: desktop.name,
         state: "idle",
+        working: false,
+        sessions: new Map(),
         canFocus: desktop.canFocus,
         emittedAt: 0,
       });
@@ -474,50 +569,55 @@ export class MultiSourceAggregator {
         info.sessionTitle && info.sessionTitle !== info.name ? info.sessionTitle : undefined;
       let meta = this.#agentMeta.get(id);
       if (!meta) {
-        const initialUnread = isForeground ? "none" : unreadKindForState(info.state);
         meta = {
           firstSeenOrder: ++this.#seenCounter,
-          lastState: info.state,
+          lastStateBySession: new Map(),
+          unreadSessions: new Map(),
           ...(distinctTitle ? { lastSessionTitle: distinctTitle } : {}),
-          unread: initialUnread,
-          unreadAt: initialUnread === "none" ? 0 : now,
-          lastCompletedAt: info.state === "completed" ? now : 0,
+          lastCompletedAt: 0,
           lastActiveAt: now,
         };
         this.#agentMeta.set(id, meta);
-        continue;
-      }
-
-      if (distinctTitle) {
+      } else if (distinctTitle) {
         meta.lastSessionTitle = distinctTitle;
       }
 
-      if (isForeground && meta.unread !== "none") {
-        meta.unread = "none";
-        meta.unreadAt = 0;
+      if (isForeground && meta.unreadSessions.size > 0) {
+        meta.unreadSessions.clear();
       }
 
-      if (info.state !== meta.lastState) {
-        if (info.state !== "idle") {
-          meta.lastActiveAt = now;
+      for (const trackedKey of meta.lastStateBySession.keys()) {
+        if (!info.sessions.has(trackedKey)) {
+          meta.lastStateBySession.delete(trackedKey);
         }
-        if (info.state === "thinking" || info.state === "working") {
-          meta.unread = "none";
-          meta.unreadAt = 0;
-        } else if (info.state === "completed") {
-          meta.lastCompletedAt = now;
-          if (!isForeground) {
-            meta.unread = "completed";
-            meta.unreadAt = now;
+      }
+
+      for (const [sessionKey, state] of info.sessions) {
+        const prevState = meta.lastStateBySession.get(sessionKey);
+        if (state !== prevState) {
+          if (state !== "idle") {
+            meta.lastActiveAt = now;
           }
-        } else {
-          const attention = unreadKindForState(info.state);
-          if (attention === "attention" && !isForeground) {
-            meta.unread = "attention";
-            meta.unreadAt = now;
+          if (isWorkingState(state)) {
+            meta.unreadSessions.delete(sessionKey);
+          } else if (state === "completed") {
+            meta.lastCompletedAt = now;
+            if (!isForeground) {
+              meta.unreadSessions.set(sessionKey, { kind: "completed", at: now });
+            }
+          } else {
+            const attention = unreadKindForState(state);
+            if (attention === "attention" && !isForeground) {
+              meta.unreadSessions.set(sessionKey, { kind: "attention", at: now });
+            }
           }
+          meta.lastStateBySession.set(sessionKey, state);
         }
-        meta.lastState = info.state;
+      }
+
+      if (meta.unreadSessions.size > 64) {
+        const oldest = [...meta.unreadSessions.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+        if (oldest) meta.unreadSessions.delete(oldest[0]);
       }
     }
   }
@@ -529,18 +629,22 @@ export class MultiSourceAggregator {
       const meta = this.#agentMeta.get(id);
       const distinctLive =
         info.sessionTitle && info.sessionTitle !== info.name ? info.sessionTitle : undefined;
+      const summary = meta
+        ? summarizeUnread(meta.unreadSessions)
+        : { unread: "none" as const, unreadAt: 0 };
       items.push({
         order: meta?.firstSeenOrder ?? 0,
         presence: {
           id,
           name: info.name,
           state: info.state,
+          working: info.working,
           sessionTitle: distinctLive ?? meta?.lastSessionTitle ?? info.sessionTitle,
           sessionRef: info.sessionRef,
           hubSourceId: info.hubSourceId,
           canFocus: info.canFocus,
-          unread: meta?.unread ?? "none",
-          unreadAt: meta?.unreadAt ?? 0,
+          unread: summary.unread,
+          unreadAt: summary.unreadAt,
           lastCompletedAt: meta?.lastCompletedAt ?? 0,
           lastActiveAt: meta?.lastActiveAt ?? now,
         },
@@ -580,6 +684,38 @@ export class MultiSourceAggregator {
     }
   }
 
+  #buildHubSnapshot(
+    entry: HubEntry,
+    now: number,
+    sequence: number,
+  ): { state: PetState; snapshot: PetSnapshot } {
+    const expiredLatch = entry.latchUntil !== undefined && entry.latchUntil <= now;
+    const state: PetState = expiredLatch ? "idle" : entry.state;
+    const activity: PetActivity | undefined = expiredLatch ? "idle" : entry.activity;
+    const bubble = expiredLatch ? undefined : entry.bubble;
+    const source: PetSource = {
+      id: entry.agent,
+      name: entry.name,
+      capabilities: {
+        billing: false,
+        questions: false,
+        navigation: entry.canFocus,
+        control: true,
+      },
+    };
+    const snapshot: PetSnapshot = {
+      protocolVersion: PET_PROTOCOL_VERSION,
+      sequence,
+      emittedAt: entry.emittedAt,
+      state,
+      ...(bubble ? { bubble } : {}),
+      session: { ref: entry.sourceId, title: entry.sessionTitle ?? entry.name },
+      ...(activity ? { activity } : {}),
+      source,
+    };
+    return { state, snapshot };
+  }
+
   #select(now: number): AggregatedSelection {
     type Candidate = {
       channel: "dsh" | "hub";
@@ -607,30 +743,7 @@ export class MultiSourceAggregator {
     }
 
     for (const entry of this.#hub.values()) {
-      const expiredLatch = entry.latchUntil !== undefined && entry.latchUntil <= now;
-      const state: PetState = expiredLatch ? "idle" : entry.state;
-      const activity: PetActivity | undefined = expiredLatch ? "idle" : entry.activity;
-      const bubble = expiredLatch ? undefined : entry.bubble;
-      const source: PetSource = {
-        id: entry.agent,
-        name: entry.name,
-        capabilities: {
-          billing: false,
-          questions: false,
-          navigation: entry.canFocus,
-          control: true,
-        },
-      };
-      const snapshot: PetSnapshot = {
-        protocolVersion: PET_PROTOCOL_VERSION,
-        sequence: ++this.#sequence,
-        emittedAt: entry.emittedAt,
-        state,
-        ...(bubble ? { bubble } : {}),
-        session: { ref: entry.sourceId, title: entry.sessionTitle ?? entry.name },
-        ...(activity ? { activity } : {}),
-        source,
-      };
+      const { state, snapshot } = this.#buildHubSnapshot(entry, now, ++this.#sequence);
       candidates.push({
         channel: "hub",
         priority: STATE_PRIORITY[state],

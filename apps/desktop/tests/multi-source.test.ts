@@ -7,8 +7,10 @@ import { renderBubble } from "../src/work-bubble.js";
 import { setUiLocale } from "../src/i18n.js";
 
 const SRC_CODEX = "12345678-1234-4234-8234-123456789ab1";
+const SRC_CODEX_2 = "12345678-1234-4234-8234-123456789ab4";
 const SRC_AG = "12345678-1234-4234-8234-123456789ab2";
 const REF_DSH = "12345678-1234-4234-8234-123456789ab3";
+const REF_DSH_2 = "12345678-1234-4234-8234-123456789ab5";
 
 afterEach(() => {
   setUiLocale("zh-CN");
@@ -400,6 +402,201 @@ describe("MultiSourceAggregator & PetAgentBar", () => {
       { agent: "antigravity", name: "Antigravity", canFocus: true },
     ]);
     expect(aggregator.onlineAgents().map(a => a.id)).toEqual(["dsh", "antigravity"]);
+    aggregator.destroy();
+  });
+
+  it("keeps unread completion badges compatible with concurrent working sessions and provides per-Agent hover snapshots", () => {
+    const { clock, advance } = makeClock();
+    const aggregator = new MultiSourceAggregator(() => {}, clock);
+
+    // Seed idle Antigravity alongside Codex and DSH.
+    aggregator.setDesktopAgents([{ agent: "antigravity", name: "Antigravity", canFocus: true }]);
+    aggregator.updateHubEvent({
+      sourceId: SRC_CODEX,
+      agent: "codex",
+      name: "Codex",
+      persistent: true,
+      canFocus: true,
+      state: "completed",
+      sessionTitle: "会话A",
+      emittedAt: 10_000,
+    });
+    expect(aggregator.onlineAgents().find(a => a.id === "codex")?.unread).toBe("completed");
+    expect(aggregator.onlineAgents().find(a => a.id === "codex")?.working).toBe(false);
+    // Completed-only or idle Agents do not override the bubble on hover.
+    expect(aggregator.snapshotForAgent("codex")).toBeUndefined();
+    expect(aggregator.snapshotForAgent("antigravity")).toBeUndefined();
+
+    // A second Codex session starts working while Session A remains unread-completed.
+    advance(200);
+    aggregator.updateHubEvent({
+      sourceId: SRC_CODEX_2,
+      agent: "codex",
+      name: "Codex",
+      persistent: true,
+      canFocus: true,
+      state: "working",
+      activity: "editing",
+      sessionTitle: "会话B",
+      emittedAt: 10_200,
+    });
+    let codex = aggregator.onlineAgents().find(a => a.id === "codex")!;
+    expect(codex.working).toBe(true);
+    expect(codex.state).toBe("working");
+    expect(codex.unread).toBe("completed");
+
+    // Even after Session A's 6s completion latch expires, both working + unread coexist.
+    advance(6_000);
+    codex = aggregator.onlineAgents().find(a => a.id === "codex")!;
+    expect(codex.working).toBe(true);
+    expect(codex.unread).toBe("completed");
+
+    // Hover preview returns Codex's actively working snapshot with sequence 0.
+    const codexPreview = aggregator.snapshotForAgent("codex");
+    expect(codexPreview?.state).toBe("working");
+    expect(codexPreview?.session?.title).toBe("会话B");
+    expect(codexPreview?.bubble?.text).toBe("正在编辑文件…");
+    expect(codexPreview?.sequence).toBe(0);
+
+    // Starting a new turn on Session A specifically clears Session A's unread dot.
+    advance(100);
+    aggregator.updateHubEvent({
+      sourceId: SRC_CODEX,
+      agent: "codex",
+      name: "Codex",
+      persistent: true,
+      canFocus: true,
+      state: "thinking",
+      sessionTitle: "会话A",
+      emittedAt: 16_300,
+    });
+    codex = aggregator.onlineAgents().find(a => a.id === "codex")!;
+    expect(codex.working).toBe(true);
+    expect(codex.unread).toBe("none");
+
+    // DSH multi-session: Session 1 completes, Session 2 starts working -> both coexist;
+    // and DSH hover preview strips inputRequest so hovering never triggers question RPCs.
+    aggregator.updateDshSnapshot({
+      protocolVersion: 1,
+      sequence: 10,
+      emittedAt: 16_400,
+      state: "completed",
+      session: { ref: REF_DSH, title: "DSH已完成" },
+    });
+    advance(100);
+    aggregator.updateDshSnapshot({
+      protocolVersion: 1,
+      sequence: 11,
+      emittedAt: 16_500,
+      state: "working",
+      activity: "command",
+      session: { ref: REF_DSH_2, title: "DSH工作中" },
+    });
+    const dsh = aggregator.onlineAgents().find(a => a.id === "dsh")!;
+    expect(dsh.working).toBe(true);
+    expect(dsh.unread).toBe("completed");
+    expect(aggregator.snapshotForAgent("dsh")?.session?.title).toBe("DSH工作中");
+
+    aggregator.updateDshSnapshot({
+      protocolVersion: 1,
+      sequence: 12,
+      emittedAt: 16_600,
+      state: "approval",
+      activity: "waiting",
+      inputRequest: "req-123",
+      session: { ref: REF_DSH_2, title: "DSH待确认" },
+    });
+    const dshPreview = aggregator.snapshotForAgent("dsh");
+    expect(dshPreview?.state).toBe("approval");
+    expect(dshPreview?.inputRequest).toBeUndefined();
+
+    aggregator.destroy();
+  });
+
+  it("reconciles PetAgentBar buttons in place, combines working animation with unread badges, and reports hover changes", () => {
+    const { clock } = makeClock();
+    const aggregator = new MultiSourceAggregator(() => {}, clock);
+
+    aggregator.setDesktopAgents([{ agent: "antigravity", name: "Antigravity", canFocus: true }]);
+    aggregator.updateHubEvent({
+      sourceId: SRC_CODEX,
+      agent: "codex",
+      name: "Codex",
+      persistent: true,
+      canFocus: true,
+      state: "completed",
+      sessionTitle: "会话A",
+      emittedAt: 10_000,
+    });
+    aggregator.updateHubEvent({
+      sourceId: SRC_CODEX_2,
+      agent: "codex",
+      name: "Codex",
+      persistent: true,
+      canFocus: true,
+      state: "working",
+      activity: "reading",
+      sessionTitle: "会话B",
+      emittedAt: 10_100,
+    });
+
+    const selectedTitles: Array<string | undefined> = [];
+    const hovered: Array<string | undefined> = [];
+    const host = document.createElement("main");
+    document.body.append(host);
+    const bar = new PetAgentBar(
+      host,
+      agent => selectedTitles.push(agent.sessionTitle),
+      () => {},
+      agentId => hovered.push(agentId),
+    );
+    const portrait = { left: 200, top: 400, width: 200, height: 300 };
+    bar.configure(true);
+    bar.place(portrait, { x: 100, y: 20 }, 736);
+    bar.update(aggregator.onlineAgents(), false);
+
+    const agBtn = bar.element.querySelector<HTMLButtonElement>("[data-agent-id='antigravity']")!;
+    const codexBtnBefore = bar.element.querySelector<HTMLButtonElement>("[data-agent-id='codex']")!;
+
+    // Idle Agent gets soft idle attribute; working+completed Agent has both orbit flag and red dot.
+    expect(agBtn.dataset.idle).toBe("true");
+    expect(agBtn.dataset.working).toBeUndefined();
+    expect(codexBtnBefore.dataset.working).toBe("true");
+    expect(codexBtnBefore.dataset.idle).toBeUndefined();
+    expect(codexBtnBefore.querySelector(".agent-bar-badge")?.getAttribute("data-unread")).toBe("completed");
+    expect(codexBtnBefore.title).toContain("工作中 · 有已完成");
+
+    // Updating live state reuses the exact same DOM button so CSS working animations never reset.
+    aggregator.updateHubEvent({
+      sourceId: SRC_CODEX_2,
+      agent: "codex",
+      name: "Codex",
+      persistent: true,
+      canFocus: true,
+      state: "working",
+      activity: "editing",
+      sessionTitle: "会话B-更新",
+      emittedAt: 10_200,
+    });
+    bar.update(aggregator.onlineAgents(), false);
+    const codexBtnAfter = bar.element.querySelector<HTMLButtonElement>("[data-agent-id='codex']")!;
+    expect(codexBtnAfter).toBe(codexBtnBefore);
+
+    // Clicking the reused button forwards the refreshed AgentPresence snapshot.
+    codexBtnAfter.click();
+    expect(selectedTitles).toEqual(["会话B-更新"]);
+
+    // Hover events notify the callback, and clearing the bar resets hover cleanly.
+    codexBtnAfter.dispatchEvent(new Event("pointerenter"));
+    expect(hovered).toEqual(["codex"]);
+    codexBtnAfter.dispatchEvent(new Event("pointerleave"));
+    expect(hovered).toEqual(["codex", undefined]);
+
+    codexBtnAfter.dispatchEvent(new Event("pointerenter"));
+    bar.clear();
+    expect(hovered).toEqual(["codex", undefined, "codex", undefined]);
+
+    bar.destroy();
     aggregator.destroy();
   });
 });

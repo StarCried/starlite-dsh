@@ -89,6 +89,7 @@ export async function startPet(): Promise<void> {
   let quickMenu:PetQuickMenu|undefined;
   let visitorToolbar:PetVisitorToolbar|undefined;
   let agentBar:PetAgentBar|undefined;
+  let hoveredAgentId:string|undefined;
   let sources:MultiSourceAggregator|undefined;
   let foregroundPollTimer:ReturnType<typeof setInterval>|undefined;
   let resetHostMotion=false;
@@ -177,10 +178,22 @@ export async function startPet(): Promise<void> {
     allowed: () => !presenter?.busy && dshConnected && latestSelection?.supportsBilling !== false && modelAvailable() && settings.preferences.bubblesVisible!==false && !settings.preferences.privacyMode && !latestSnapshot?.inputRequest,
     render: view => {if(settings.preferences.bubblesVisible!==false)renderBillingBubble(bubble, view,latestSnapshot?.session?.title);else bubble.hidden=true;updateRegion();},
     restore: () => {
-      if (!presenter?.busy && latestSnapshot && modelAvailable()) workBubble.update(latestSnapshot, settings.preferences);
+      if (!presenter?.busy && latestSnapshot && modelAvailable()) syncWorkBubble();
       else bubble.hidden = true;
     },
   });
+  const syncWorkBubble = () => {
+    if (closing || presenter?.busy || fees.visible || !modelAvailable()) return;
+    const questionOpen = Boolean(
+      !settings.preferences.privacyMode &&
+        latestSnapshot?.inputRequest &&
+        latestSnapshot?.session,
+    );
+    const preview =
+      !questionOpen && hoveredAgentId ? sources?.snapshotForAgent(hoveredAgentId) : undefined;
+    const target = preview ?? latestSnapshot;
+    if (target) workBubble.update(target, settings.preferences);
+  };
   const interaction = new InteractionMaskBridge(
     mask => geometryInvoke("set_model_hit_mask", {mask}),
     () => { void window.hide(); void invoke("open_settings"); },
@@ -402,7 +415,7 @@ export async function startPet(): Promise<void> {
   };
   const restoreAutomatic=()=>{
     if(closing||!connected||presenter?.busy||!controller)return;
-    if(latestSnapshot){animator?.apply(latestSnapshot);if(modelAvailable())workBubble.update(latestSnapshot,settings.preferences);}
+    if(latestSnapshot){animator?.apply(latestSnapshot);syncWorkBubble();}
   };
   const applyDisplayScale=async(scale:number,signal?:AbortSignal)=>{
     await viewport.configure(modelAvailable(),scale);
@@ -475,6 +488,7 @@ export async function startPet(): Promise<void> {
 
   const beginOfflineCountdown = (delayMs = OFFLINE_EXIT_MS, checkSettingsWindow = false) => {
     connected = false;
+    hoveredAgentId = undefined;
     stopForegroundWatch();
     lastDshControlReport = "";
     lastHubControlReport = "";
@@ -519,7 +533,7 @@ export async function startPet(): Promise<void> {
     if (selection.activeCount > 0) {
       animator?.apply(selection.snapshot);
       fees.stateChanged(selection.snapshot.state);
-      if (!fees.visible && modelAvailable()) workBubble.update(selection.snapshot, settings.preferences);
+      syncWorkBubble();
     }
   });
 
@@ -532,6 +546,7 @@ export async function startPet(): Promise<void> {
     const next = settings;
     const model = selectedModel(next);
     const enabled = model?.backend === "vrm";
+    hoveredAgentId = undefined;
     fees.cancel(); cancelClick(); workBubble.clear(); bubble.hidden = true;
     visitorToolbar?.configure(false);
     agentBar?.configure(false);
@@ -567,7 +582,7 @@ export async function startPet(): Promise<void> {
       });
       animator = new StateAnimator(mounted, model.mappings);
       if (latestSnapshot) animator.apply(latestSnapshot);
-      if (latestSnapshot && !fees.visible) workBubble.update(latestSnapshot, next.preferences);
+      syncWorkBubble();
       syncRendering();
     } catch {
       if (generation !== mountGeneration) return;
@@ -604,7 +619,7 @@ export async function startPet(): Promise<void> {
     if(revision!==settingsRevision||closing)return;
     quickMenu?.refresh();
     fees.cancel();
-    if (latestSnapshot && modelAvailable()) workBubble.update(latestSnapshot, settings.preferences);
+    if (latestSnapshot && modelAvailable()) syncWorkBubble();
     else workBubble.clear();
     syncInputAvailable();
     if (preparing) return;
@@ -874,6 +889,11 @@ export async function startPet(): Promise<void> {
     anchor,
     target => focusAgentWithFallback(target),
     updateAgentBarRegion,
+    agentId => {
+      if (hoveredAgentId === agentId) return;
+      hoveredAgentId = agentId;
+      syncWorkBubble();
+    },
   );
   quickMenu=await createPetQuickMenu(createQuickMenu,{
     readSettings:()=>settings,readUi:()=>ui,

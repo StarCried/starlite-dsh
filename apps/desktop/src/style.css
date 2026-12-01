@@ -117,10 +117,10 @@ body {
   margin: 0;
   border: 1px solid transparent;
   border-radius: 999px;
-  background: rgb(255 255 255 / 6%);
+  background: rgb(255 255 255 / 5%);
   color: #f4f7ff;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease, box-shadow 180ms ease;
 }
 #agent-bar .agent-bar-btn:hover {
   background: rgb(255 255 255 / 16%);
@@ -131,28 +131,79 @@ body {
   outline: 2px solid #92b3e9;
   outline-offset: 2px;
 }
+#agent-bar .agent-bar-btn[data-idle="true"] .agent-bar-icon {
+  opacity: 0.72;
+  transition: opacity 140ms ease;
+}
+#agent-bar .agent-bar-btn[data-idle="true"]:hover .agent-bar-icon,
+#agent-bar .agent-bar-btn[data-idle="true"]:focus-visible .agent-bar-icon {
+  opacity: 1;
+}
 #agent-bar .agent-bar-btn[data-working="true"] {
-  border-color: rgb(125 182 255 / 60%);
-  box-shadow: 0 0 0 1px rgb(125 182 255 / 22%);
+  background: rgb(125 182 255 / 14%);
+  border-color: rgb(138 192 255 / 38%);
+  box-shadow: 0 0 10px rgb(118 178 255 / 26%);
+  animation: agent-working-glow 2.2s ease-in-out infinite;
+}
+#agent-bar .agent-bar-btn[data-working="true"]:hover {
+  background: rgb(138 192 255 / 26%);
+  border-color: rgb(180 218 255 / 72%);
+}
+#agent-bar .agent-bar-btn[data-working="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1.5px;
+  z-index: 1;
+  border-radius: 999px;
+  padding: 1.75px;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 205deg,
+    rgb(125 182 255 / 38%) 265deg,
+    #9ecbff 330deg,
+    #ffffff 352deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: agent-working-orbit 1.35s linear infinite;
+}
+#agent-bar .agent-bar-btn[data-attention="true"]:not([data-working="true"]) {
+  border-color: rgb(255 148 82 / 55%);
+  background: rgb(255 122 47 / 12%);
 }
 #agent-bar .agent-bar-icon {
+  position: relative;
+  z-index: 2;
   width: 18px;
   height: 18px;
   border-radius: 4px;
 }
 #agent-bar .agent-bar-badge {
   position: absolute;
-  top: -1px;
-  right: -1px;
+  top: -2px;
+  right: -2px;
+  z-index: 3;
   width: 8px;
   height: 8px;
   border-radius: 999px;
   background: #ff4d4f;
-  box-shadow: 0 0 0 1.5px #171c27;
+  box-shadow: 0 0 0 1.8px #171c27;
   pointer-events: none;
 }
 #agent-bar .agent-bar-badge[data-unread="attention"] {
   background: #ff7a2f;
+}
+@keyframes agent-working-orbit {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes agent-working-glow {
+  0%, 100% { box-shadow: 0 0 6px rgb(118 178 255 / 20%); }
+  50% { box-shadow: 0 0 12px rgb(138 192 255 / 42%); }
 }
 #bubble[data-bubble-mode="compact"] .bubble-content {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 #bubble[data-interactive="true"] {pointer-events:auto;user-select:text;touch-action:auto;max-height:var(--bubble-max-height, calc(100% - 48px));overflow:auto;}

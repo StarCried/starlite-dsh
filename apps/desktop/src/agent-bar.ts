@@ -26,6 +26,9 @@ const STATE_LABELS: Record<AgentPresence["state"], string> = {
 export class PetAgentBar {
   readonly element: HTMLDivElement;
   #agents: readonly AgentPresence[] = [];
+  #agentById = new Map<string, AgentPresence>();
+  #buttons = new Map<string, HTMLButtonElement>();
+  #hoveredId: string | undefined;
   #privacy = false;
   #enabled = false;
   #visible = false;
@@ -39,6 +42,7 @@ export class PetAgentBar {
     parent: HTMLElement,
     private readonly onSelectAgent: (agent: AgentPresence) => void,
     private readonly onVisibilityChanged: () => void,
+    private readonly onHoverAgent: (agentId: string | undefined) => void = () => {},
   ) {
     const doc = parent.ownerDocument;
     this.element = doc.createElement("div");
@@ -125,6 +129,19 @@ export class PetAgentBar {
   pointer(x: number, y: number, portrait: PortraitRect, toolbarRect?: PortraitRect): void {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (!this.#enabled || !this.#agents.length) return;
+    if (this.#hoveredId) {
+      const btn = this.#buttons.get(this.#hoveredId);
+      if (btn && this.element.ownerDocument.activeElement !== btn) {
+        const r = btn.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          const inside =
+            x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2;
+          if (!inside) {
+            this.#setHovered(undefined);
+          }
+        }
+      }
+    }
     const nearRect = (r: PortraitRect | undefined) =>
       Boolean(
         r &&
@@ -147,6 +164,7 @@ export class PetAgentBar {
     this.#stopTimer();
     this.#focused = false;
     this.#near = false;
+    this.#setHovered(undefined);
     const active = this.element.ownerDocument.activeElement;
     if (active instanceof HTMLElement && this.element.contains(active)) {
       active.blur();
@@ -156,6 +174,8 @@ export class PetAgentBar {
 
   destroy(): void {
     this.clear();
+    this.#agentById.clear();
+    this.#buttons.clear();
     this.element.remove();
   }
 
@@ -174,47 +194,117 @@ export class PetAgentBar {
     this.element.style.top = `${this.#topY}px`;
   }
 
+  #setHovered(agentId: string | undefined): void {
+    if (this.#hoveredId === agentId) return;
+    this.#hoveredId = agentId;
+    this.onHoverAgent(agentId);
+  }
+
   #renderButtons(): void {
     const doc = this.element.ownerDocument;
     if (!this.#agents.length) {
+      this.#agentById.clear();
+      this.#buttons.clear();
       this.element.replaceChildren();
+      this.#setHovered(undefined);
       return;
     }
-    const buttons = this.#agents.map(agent => {
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = "agent-bar-btn";
-      btn.dataset.agentId = agent.id;
-      if (agent.state === "thinking" || agent.state === "working") {
-        btn.dataset.working = "true";
+
+    const activeIds = new Set<string>();
+    for (const agent of this.#agents) {
+      activeIds.add(agent.id);
+      this.#agentById.set(agent.id, agent);
+      let btn = this.#buttons.get(agent.id);
+      if (!btn) {
+        btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "agent-bar-btn";
+        btn.dataset.agentId = agent.id;
+        const icon = createAgentIconElement(doc, agent.id, agent.name, "dark", "agent-bar-icon");
+        btn.append(icon);
+        const buttonEl = btn;
+        const id = agent.id;
+        buttonEl.addEventListener("click", event => {
+          event.stopPropagation();
+          const latest = this.#agentById.get(id);
+          if (latest) this.onSelectAgent(latest);
+        });
+        buttonEl.addEventListener("pointerenter", () => this.#setHovered(id));
+        buttonEl.addEventListener("pointerleave", () => {
+          if (this.#hoveredId === id && doc.activeElement !== buttonEl) {
+            this.#setHovered(undefined);
+          }
+        });
+        buttonEl.addEventListener("focus", () => this.#setHovered(id));
+        buttonEl.addEventListener("blur", () => {
+          if (this.#hoveredId === id) this.#setHovered(undefined);
+        });
+        this.#buttons.set(id, buttonEl);
       }
-      const stateText = t(STATE_LABELS[agent.state]);
+
+      const attention =
+        agent.state === "approval" || agent.state === "error" || agent.state === "blocked";
+      if (agent.working) btn.dataset.working = "true";
+      else delete btn.dataset.working;
+      if (attention) btn.dataset.attention = "true";
+      else delete btn.dataset.attention;
+      if (!agent.working && !attention) btn.dataset.idle = "true";
+      else delete btn.dataset.idle;
+
+      const baseState = t(STATE_LABELS[agent.state]);
+      const stateText =
+        agent.working && agent.unread === "completed"
+          ? format("{state} · 有已完成", { state: baseState })
+          : agent.working && agent.unread === "attention"
+            ? format("{state} · 待查看", { state: baseState })
+            : baseState;
       const detail =
         !this.#privacy && agent.sessionTitle && agent.sessionTitle !== agent.name
           ? `${agent.name} · ${agent.sessionTitle} (${stateText})`
           : `${agent.name} (${stateText})`;
       const label = format("切换到 {agent}", { agent: detail });
-      btn.title = detail;
-      btn.setAttribute("aria-label", label);
+      if (btn.title !== detail) btn.title = detail;
+      if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
 
-      const icon = createAgentIconElement(doc, agent.id, agent.name, "dark", "agent-bar-icon");
-      btn.append(icon);
-
+      let badge = btn.querySelector<HTMLSpanElement>(".agent-bar-badge");
       if (agent.unread !== "none") {
-        const badge = doc.createElement("span");
-        badge.className = "agent-bar-badge";
-        badge.dataset.unread = agent.unread;
-        badge.setAttribute("aria-hidden", "true");
-        btn.append(badge);
+        if (!badge) {
+          badge = doc.createElement("span");
+          badge.className = "agent-bar-badge";
+          badge.setAttribute("aria-hidden", "true");
+          btn.append(badge);
+        }
+        if (badge.dataset.unread !== agent.unread) {
+          badge.dataset.unread = agent.unread;
+        }
+      } else {
+        badge?.remove();
       }
+    }
 
-      btn.addEventListener("click", event => {
-        event.stopPropagation();
-        this.onSelectAgent(agent);
-      });
-      return btn;
-    });
-    this.element.replaceChildren(...buttons);
+    for (const [id, btn] of this.#buttons) {
+      if (!activeIds.has(id)) {
+        btn.remove();
+        this.#buttons.delete(id);
+        this.#agentById.delete(id);
+      }
+    }
+
+    // Reconcile sibling order in place without detaching unchanged buttons so
+    // CSS keyframe animations (working orbit) and hover state stay seamless.
+    let cursor = this.element.firstElementChild;
+    for (const agent of this.#agents) {
+      const btn = this.#buttons.get(agent.id)!;
+      if (cursor === btn) {
+        cursor = cursor.nextElementSibling;
+      } else {
+        this.element.insertBefore(btn, cursor);
+      }
+    }
+
+    if (this.#hoveredId && !activeIds.has(this.#hoveredId)) {
+      this.#setHovered(undefined);
+    }
   }
 
   #stopTimer(): void {
@@ -232,6 +322,7 @@ export class PetAgentBar {
 
   #show(visible: boolean): void {
     const actual = visible && this.#agents.length > 0;
+    if (!actual) this.#setHovered(undefined);
     if (this.#visible === actual && this.element.hidden === !actual) return;
     this.#visible = actual;
     this.element.hidden = !actual;

@@ -312,7 +312,11 @@ export class StarLiteMcpHandler {
     ) {
       return { payload: { status: "rejected", reason: "invalid-arguments" }, isError: true };
     }
-    const threadTitle = await this.#codexTitles?.lookup(args.session);
+    const inspection = await this.#codexTitles?.inspect(args.session);
+    if (inspection && !inspection.reportable) {
+      return { payload: {} };
+    }
+    const threadTitle = inspection?.title;
     const update = normalizeHookEvent(
       {
         agent: this.#agent,

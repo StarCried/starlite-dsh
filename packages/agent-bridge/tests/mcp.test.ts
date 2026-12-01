@@ -244,6 +244,81 @@ describe("agent-bridge MCP stdio and lazy launch", () => {
     await handler.stop();
   });
 
+  it("ignores Codex ephemeral background threads and subagents while reporting persisted user chats", async () => {
+    const hub = await startMockHub();
+    await hub.writeDescriptor();
+    const codexHome = join(hub.hubFile, "..", "codex-sessions-home");
+    const { mkdir } = await import("node:fs/promises");
+    // 2026-12-01T13:01:31.840Z encoded in UUIDv7 prefix 01a231b2-3340-7...
+    const userId = "01a231b2-3340-7193-95f1-c2198cb8e586";
+    const subagentId = "01a231b2-3340-7193-95f1-c2198cb8e587";
+    const ephemeralId = "01a231ae-70c4-7303-9f30-c39374b1284c";
+    const dayDir = join(codexHome, "sessions", "2026", "12", "01");
+    await mkdir(dayDir, { recursive: true });
+    await writeFile(
+      join(dayDir, `rollout-2026-12-01T21-01-31-${userId}.jsonl`),
+      JSON.stringify({
+        type: "session_meta",
+        payload: {
+          id: userId,
+          cwd: "E:\\StarCried",
+          source: "vscode",
+          thread_source: "user",
+          base_instructions: "x".repeat(6000),
+        },
+      }) + "\n",
+    );
+    await writeFile(
+      join(dayDir, `rollout-2026-12-01T21-01-32-${subagentId}.jsonl`),
+      JSON.stringify({
+        type: "session_meta",
+        payload: {
+          id: subagentId,
+          cwd: "E:\\StarCried",
+          source: { subagent: { other: "guardian" } },
+          thread_source: "subagent",
+        },
+      }) + "\n",
+    );
+
+    const client = new StarLiteHubClient({ hubFile: hub.hubFile });
+    const handler = new StarLiteMcpHandler(client, { agent: "codex", codexHome, autoLaunch: false });
+
+    // Background ambient_suggestions ephemeral thread has no rollout file -> silently ignored.
+    const ephRes = await handler.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "starlite_activity", arguments: { event: "PreModelRequest", session: ephemeralId } },
+    });
+    expect(ephRes?.result).toEqual({ content: [{ type: "text", text: "{}" }] });
+    expect(hub.requests).toHaveLength(0);
+
+    // Subagent thread -> silently ignored.
+    await handler.handleMessage({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "starlite_activity", arguments: { event: "PreModelRequest", session: subagentId } },
+    });
+    expect(hub.requests).toHaveLength(0);
+
+    // Real persisted user chat -> reported with workspace fallback title from session_meta.cwd!
+    await handler.handleMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "starlite_activity", arguments: { event: "PreModelRequest", session: userId } },
+    });
+    expect(hub.requests).toHaveLength(1);
+    expect(hub.requests[0]?.body).toMatchObject({
+      agent: "codex",
+      state: "thinking",
+      sessionTitle: "StarCried",
+    });
+    await handler.stop();
+  });
+
   it("fails open cleanly when StarLite desktop is unavailable and strips secret env vars on spawn", async () => {
     const env = sanitizedLaunchEnv({
       PATH: "C:\\Windows\\System32",

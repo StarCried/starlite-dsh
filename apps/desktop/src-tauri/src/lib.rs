@@ -268,6 +268,7 @@ pub fn run() {
             hub::hub_focus_agent,
             hub::hub_set_dsh_connected,
             hub::get_foreground_agent_ids,
+            hub::get_foreground_agent_contexts,
             hub::get_agent_icons,
             hit_test::set_model_hit_mask,
             model_viewport::set_model_viewport,

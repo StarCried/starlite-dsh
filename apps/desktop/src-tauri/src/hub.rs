@@ -81,6 +81,8 @@ pub struct HubSourceSummary {
     pub name: String,
     pub persistent: bool,
     pub session_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_host: Option<String>,
     pub can_focus: bool,
 }
 
@@ -101,6 +103,8 @@ pub struct HubStateEventPayload {
     pub tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_host: Option<String>,
     pub emitted_at: u64,
 }
 
@@ -193,6 +197,7 @@ struct HubSourceRecord {
     window_pid: Option<u32>,
     focus_hints: ProcessFocusHints,
     session_title: Option<String>,
+    remote_host: Option<String>,
     last_seen: Instant,
     ttl: Duration,
 }
@@ -221,6 +226,15 @@ pub struct DesktopAgentPresence {
     pub agent: String,
     pub name: String,
     pub can_focus: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForegroundAgentContext {
+    pub agent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_host: Option<String>,
+    pub scoped_by_host: bool,
 }
 
 #[derive(Default)]
@@ -471,7 +485,8 @@ impl HubServer {
                 name: source.name.clone(),
                 persistent: source.persistent,
                 session_title: source.session_title.clone(),
-                can_focus: source.window_pid.or(source.pid).is_some(),
+                remote_host: source.remote_host.clone(),
+                can_focus: source.remote_host.is_some() || source.window_pid.or(source.pid).is_some(),
             })
             .collect()
     }
@@ -507,13 +522,30 @@ impl HubServer {
         }
     }
 
-    pub fn focus_agent(&self, agent: &str, session_title: Option<&str>) -> Result<(), String> {
+    pub fn focus_agent(
+        &self,
+        agent: &str,
+        session_title: Option<&str>,
+        remote_host: Option<&str>,
+    ) -> Result<(), String> {
         let mut hints = ProcessFocusHints::default();
         let mut fallback_title: Option<(Instant, String)> = None;
+        let normalized_remote = remote_host
+            .map(str::trim)
+            .filter(|h| !h.is_empty() && is_valid_remote_host(h));
         if let Ok(inner) = self.inner.lock() {
             for source in inner.sources.values() {
                 if source.agent != agent {
                     continue;
+                }
+                if let Some(target_host) = normalized_remote {
+                    if !source
+                        .remote_host
+                        .as_deref()
+                        .is_some_and(|h| h.eq_ignore_ascii_case(target_host))
+                    {
+                        continue;
+                    }
                 }
                 let mut seeds = Vec::new();
                 if let Some(pid) = source.window_pid {
@@ -544,11 +576,11 @@ impl HubServer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| fallback_title.as_ref().map(|(_, t)| t.as_str()));
-        focus_agent_window(&hints, agent, target_title)
+        focus_agent_window(&hints, agent, target_title, normalized_remote)
     }
 
     pub fn focus_source(&self, source_id: &str) -> Result<(), String> {
-        let (agent, hints, session_title) = {
+        let (agent, hints, session_title, remote_host) = {
             let Ok(inner) = self.inner.lock() else {
                 return Err("hub unavailable".into());
             };
@@ -566,9 +598,86 @@ impl HubServer {
             }
             let live_hints = resolve_focus_hints(&seeds);
             let merged = merge_focus_hints(live_hints, &source.focus_hints);
-            (source.agent.clone(), merged, source.session_title.clone())
+            (
+                source.agent.clone(),
+                merged,
+                source.session_title.clone(),
+                source.remote_host.clone(),
+            )
         };
-        focus_agent_window(&hints, &agent, session_title.as_deref())
+        focus_agent_window(
+            &hints,
+            &agent,
+            session_title.as_deref(),
+            remote_host.as_deref(),
+        )
+    }
+
+    pub(crate) fn dispatch_remote_request(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        mut body: Option<Value>,
+    ) -> (u16, Option<Value>) {
+        if !is_valid_remote_host(host) {
+            return (400, None);
+        }
+        // Remote SSH relays may never hijack the local DSH connection endpoint.
+        if path == "/v1/dsh/connect" {
+            return (403, None);
+        }
+        if matches!(path, "/v1/source/register" | "/v1/event") {
+            if let Some(Value::Object(ref mut map)) = body {
+                map.insert("remoteHost".into(), Value::String(host.to_owned()));
+                map.remove("pid");
+                map.remove("windowPid");
+            }
+        }
+        self.handle_request(method, path, body)
+    }
+
+    pub(crate) fn remove_remote_host_sources(&self, host: &str) {
+        let (removed_ids, frames) = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            let removed_ids: Vec<String> = inner
+                .sources
+                .iter()
+                .filter(|(_, s)| {
+                    s.remote_host
+                        .as_deref()
+                        .is_some_and(|h| h.eq_ignore_ascii_case(host))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut frames = Vec::new();
+            for id in &removed_ids {
+                inner.sources.remove(id);
+                if inner
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| &owner.source_id == id)
+                {
+                    frames.extend(release_owner_inner(&mut inner, "disconnected"));
+                }
+            }
+            (removed_ids, frames)
+        };
+        for frame in frames {
+            self.emitter.emit_json("hub-control-frame", frame);
+        }
+        for source_id in removed_ids {
+            self.emitter.emit_json(
+                "hub-source-removed",
+                serde_json::to_value(HubSourceRemovedPayload {
+                    source_id,
+                    reason: "stopped",
+                })
+                .unwrap_or(Value::Null),
+            );
+        }
     }
 
     pub fn set_dsh_connected(&self, connected: bool) {
@@ -657,10 +766,17 @@ impl HubServer {
             .get("persistent")
             .and_then(Value::as_bool)
             .ok_or("missing persistent")?;
-        let pid = parse_optional_pid(row, "pid")?;
-        let window_pid = parse_optional_pid(row, "windowPid")?;
+        let remote_host = parse_optional_remote_host(row, "remoteHost")?;
+        let (pid, window_pid) = if remote_host.is_some() {
+            (None, None)
+        } else {
+            (
+                parse_optional_pid(row, "pid")?,
+                parse_optional_pid(row, "windowPid")?,
+            )
+        };
         let session_title = parse_optional_text_field(row, "sessionTitle", 120)?;
-        let can_focus = window_pid.or(pid).is_some();
+        let can_focus = remote_host.is_some() || window_pid.or(pid).is_some();
         let focus_seeds: Vec<u32> = [window_pid, pid].into_iter().flatten().collect();
         let focus_hints = resolve_focus_hints(&focus_seeds);
 
@@ -677,6 +793,7 @@ impl HubServer {
                     window_pid,
                     focus_hints,
                     session_title: session_title.clone(),
+                    remote_host: remote_host.clone(),
                     last_seen: Instant::now(),
                     ttl: if persistent {
                         PERSISTENT_HEARTBEAT_TTL
@@ -698,6 +815,7 @@ impl HubServer {
             bubble: None,
             tool_name: None,
             session_title,
+            remote_host,
             emitted_at: now_ms(),
         };
         self.emitter.emit_json(
@@ -798,9 +916,16 @@ impl HubServer {
             }
             _ => return Err("invalid sessionTitle".into()),
         };
+        let remote_host = parse_optional_remote_host(row, "remoteHost")?;
         let persistent_opt = row.get("persistent").and_then(Value::as_bool);
-        let pid = parse_optional_pid(row, "pid")?;
-        let window_pid = parse_optional_pid(row, "windowPid")?;
+        let (pid, window_pid) = if remote_host.is_some() {
+            (None, None)
+        } else {
+            (
+                parse_optional_pid(row, "pid")?,
+                parse_optional_pid(row, "windowPid")?,
+            )
+        };
         let ttl = match row.get("ttlMs") {
             None | Some(Value::Null) => None,
             Some(v) => {
@@ -815,16 +940,24 @@ impl HubServer {
         let fresh_seeds: Vec<u32> = [window_pid, pid].into_iter().flatten().collect();
         let fresh_hints = resolve_focus_hints(&fresh_seeds);
 
-        let (persistent, can_focus, activity_frame) = {
+        let (persistent, can_focus, merged_remote_host, activity_frame) = {
             let mut inner = self.inner.lock().map_err(|_| "hub lock poisoned")?;
             let existing = inner.sources.get(&source_id);
             let persistent =
                 persistent_opt.unwrap_or_else(|| existing.is_some_and(|s| s.persistent));
-            let merged_pid = pid.or_else(|| existing.and_then(|s| s.pid));
-            let merged_window_pid = window_pid.or_else(|| existing.and_then(|s| s.window_pid));
-            let merged_hints = match existing {
-                Some(prev) => merge_focus_hints(fresh_hints, &prev.focus_hints),
-                None => fresh_hints,
+            let merged_remote_host = remote_host
+                .clone()
+                .or_else(|| existing.and_then(|s| s.remote_host.clone()));
+            let (merged_pid, merged_window_pid, merged_hints) = if merged_remote_host.is_some() {
+                (None, None, ProcessFocusHints::default())
+            } else {
+                let merged_pid = pid.or_else(|| existing.and_then(|s| s.pid));
+                let merged_window_pid = window_pid.or_else(|| existing.and_then(|s| s.window_pid));
+                let merged_hints = match existing {
+                    Some(prev) => merge_focus_hints(fresh_hints, &prev.focus_hints),
+                    None => fresh_hints,
+                };
+                (merged_pid, merged_window_pid, merged_hints)
             };
             let merged_title = session_title
                 .clone()
@@ -846,6 +979,7 @@ impl HubServer {
                     window_pid: merged_window_pid,
                     focus_hints: merged_hints,
                     session_title: merged_title,
+                    remote_host: merged_remote_host.clone(),
                     last_seen: Instant::now(),
                     ttl: merged_ttl,
                 },
@@ -866,7 +1000,8 @@ impl HubServer {
             };
             (
                 persistent,
-                merged_window_pid.or(merged_pid).is_some(),
+                merged_remote_host.is_some() || merged_window_pid.or(merged_pid).is_some(),
+                merged_remote_host,
                 activity_frame,
             )
         };
@@ -886,6 +1021,7 @@ impl HubServer {
             bubble,
             tool_name,
             session_title,
+            remote_host: merged_remote_host,
             emitted_at: now_ms(),
         };
         self.emitter.emit_json(
@@ -1851,6 +1987,33 @@ fn parse_optional_text_field(
     }
 }
 
+pub(crate) fn is_valid_remote_host(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn parse_optional_remote_host(
+    row: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if !is_valid_remote_host(trimmed) {
+                return Err("invalid remoteHost".into());
+            }
+            Ok(Some(trimmed.to_owned()))
+        }
+        _ => Err("invalid remoteHost".into()),
+    }
+}
+
 fn parse_optional_pid(
     row: &serde_json::Map<String, Value>,
     key: &str,
@@ -2205,15 +2368,108 @@ fn title_has_exact_segment(title_lower: &str, needle_lower: &str) -> bool {
     false
 }
 
+pub(crate) fn extract_ssh_host_from_title(title: &str) -> Option<String> {
+    let lower = title.to_ascii_lowercase();
+    for (open, close) in [("(ssh:", ')'), ("[ssh:", ']')] {
+        let mut offset = 0usize;
+        while let Some(pos) = lower[offset..].find(open) {
+            let start = offset + pos + open.len();
+            if let Some(rel_end) = title[start..].find(close) {
+                let candidate = title[start..start + rel_end].trim();
+                if is_valid_remote_host(candidate) {
+                    return Some(candidate.to_owned());
+                }
+            }
+            offset = start;
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+pub(crate) fn list_open_antigravity_ssh_hosts() -> Vec<String> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+    };
+
+    let table = snapshot_processes();
+    let ag_pids: Vec<u32> = table
+        .iter()
+        .filter(|(_, (_, exe))| exe == "antigravity.exe")
+        .map(|(&pid, _)| pid)
+        .collect();
+    if ag_pids.is_empty() {
+        return Vec::new();
+    }
+
+    struct Collector {
+        ag_pids: Vec<u32>,
+        hosts: Vec<String>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let state = &mut *(lparam as *mut Collector);
+        if !GetWindow(hwnd, GW_OWNER).is_null() {
+            return 1;
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW) != 0 {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || !state.ag_pids.contains(&pid) {
+            return 1;
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return 1;
+        }
+        let cap = (len as usize).min(255) + 1;
+        let mut buf = vec![0u16; cap];
+        let read = GetWindowTextW(hwnd, buf.as_mut_ptr(), cap as i32);
+        if read > 0 {
+            let title = String::from_utf16_lossy(&buf[..read as usize]);
+            if let Some(host) = extract_ssh_host_from_title(&title) {
+                if !state.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+                    state.hosts.push(host);
+                }
+            }
+        }
+        1
+    }
+
+    let mut collector = Collector {
+        ag_pids,
+        hosts: Vec::new(),
+    };
+    unsafe {
+        EnumWindows(
+            Some(enum_proc),
+            &mut collector as *mut Collector as LPARAM,
+        );
+    }
+    collector.hosts
+}
+
+#[cfg(not(windows))]
+pub(crate) fn list_open_antigravity_ssh_hosts() -> Vec<String> {
+    Vec::new()
+}
+
 /// Picks the best matching window among Z-ordered `(pid, lowercase_title)`
-/// candidates for one Agent. Title matching disambiguates multi-window
-/// single-process Electron hosts (e.g. two Antigravity workspace windows),
-/// while ancestor PID proximity disambiguates multi-process terminal hosts.
+/// candidates for one Agent. Remote SSH host matching disambiguates local vs
+/// SSH windows (and multiple SSH hosts opening identically named folders),
+/// title matching disambiguates multi-window single-process Electron hosts,
+/// and ancestor PID proximity disambiguates multi-process terminal hosts.
 fn select_best_window_index(
     candidates: &[(u32, String)],
     preferred_pids: &[u32],
     session_title: Option<&str>,
     agent: &str,
+    remote_host: Option<&str>,
 ) -> Option<usize> {
     if candidates.is_empty() {
         return None;
@@ -2221,10 +2477,20 @@ fn select_best_window_index(
     let needle = session_title
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty() && !is_generic_agent_title(s, agent));
+    let target_host = remote_host
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && is_valid_remote_host(h));
 
     let mut best_idx = 0usize;
-    let mut best_score = (0u8, 0usize);
+    let mut best_score = (0u8, 0u8, 0usize);
     for (idx, (pid, title)) in candidates.iter().enumerate() {
+        let window_host = extract_ssh_host_from_title(title);
+        let host_score = match (target_host, window_host.as_deref()) {
+            (Some(want), Some(actual)) if actual.eq_ignore_ascii_case(want) => 3u8,
+            (Some(_), _) => 0u8,
+            (None, None) => 2u8,
+            (None, Some(_)) => 0u8,
+        };
         let title_score = match &needle {
             Some(n) if title_has_exact_segment(title, n) => 3u8,
             Some(n) if title.contains(n.as_str()) => 2u8,
@@ -2235,7 +2501,7 @@ fn select_best_window_index(
             .position(|&p| p == *pid)
             .map(|pos| preferred_pids.len().saturating_sub(pos))
             .unwrap_or(0);
-        let score = (title_score, pid_score);
+        let score = (host_score, title_score, pid_score);
         if idx == 0 || score > best_score {
             best_score = score;
             best_idx = idx;
@@ -2375,6 +2641,7 @@ fn focus_agent_window(
     hints: &ProcessFocusHints,
     agent: &str,
     session_title: Option<&str>,
+    remote_host: Option<&str>,
 ) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -2515,9 +2782,13 @@ fn focus_agent_window(
         .iter()
         .map(|(pid, _, title)| (*pid, title.clone()))
         .collect();
-    let Some(best_idx) =
-        select_best_window_index(&pool_meta, &merged.ancestor_pids, session_title, agent)
-    else {
+    let Some(best_idx) = select_best_window_index(
+        &pool_meta,
+        &merged.ancestor_pids,
+        session_title,
+        agent,
+        remote_host,
+    ) else {
         return Err("no matching window".into());
     };
     let (target_pid, hwnd, _) = pool[best_idx];
@@ -2563,6 +2834,7 @@ fn focus_agent_window(
     _hints: &ProcessFocusHints,
     _agent: &str,
     _session_title: Option<&str>,
+    _remote_host: Option<&str>,
 ) -> Result<(), String> {
     Err("window focus requires Windows".into())
 }
@@ -2619,9 +2891,10 @@ pub fn hub_focus_agent(
     app: AppHandle,
     agent: String,
     session_title: Option<String>,
+    remote_host: Option<String>,
 ) -> Result<(), String> {
     let server = app.state::<HubState>().current().ok_or("hub unavailable")?;
-    server.focus_agent(&agent, session_title.as_deref())
+    server.focus_agent(&agent, session_title.as_deref(), remote_host.as_deref())
 }
 
 #[tauri::command]
@@ -2633,6 +2906,14 @@ pub fn hub_set_dsh_connected(app: AppHandle, connected: bool) {
 
 #[tauri::command]
 pub fn get_foreground_agent_ids(app: AppHandle) -> Vec<String> {
+    get_foreground_agent_contexts(app)
+        .into_iter()
+        .map(|ctx| ctx.agent)
+        .collect()
+}
+
+#[tauri::command]
+pub fn get_foreground_agent_contexts(app: AppHandle) -> Vec<ForegroundAgentContext> {
     let sources: Vec<(String, ProcessFocusHints)> = app
         .state::<HubState>()
         .current()
@@ -2646,7 +2927,7 @@ pub fn get_foreground_agent_ids(app: AppHandle) -> Vec<String> {
             })
         })
         .unwrap_or_default();
-    detect_foreground_agents(&sources)
+    detect_foreground_contexts(&sources)
 }
 
 #[tauri::command]
@@ -2689,19 +2970,34 @@ pub fn get_agent_icons(app: AppHandle, agents: Vec<String>) -> HashMap<String, A
 }
 
 #[cfg(windows)]
-fn detect_foreground_agents(sources: &[(String, ProcessFocusHints)]) -> Vec<String> {
+fn detect_foreground_contexts(
+    sources: &[(String, ProcessFocusHints)],
+) -> Vec<ForegroundAgentContext> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId,
+        GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
     };
 
-    let fg_pid = unsafe {
+    let (fg_pid, fg_title) = unsafe {
         let fg = GetForegroundWindow();
         if fg.is_null() {
             return Vec::new();
         }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(fg, &mut pid);
-        pid
+        let len = GetWindowTextLengthW(fg);
+        let title = if len > 0 {
+            let cap = (len as usize).min(255) + 1;
+            let mut buf = vec![0u16; cap];
+            let read = GetWindowTextW(fg, buf.as_mut_ptr(), cap as i32);
+            if read > 0 {
+                String::from_utf16_lossy(&buf[..read as usize])
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        (pid, title)
     };
     if fg_pid == 0 {
         return Vec::new();
@@ -2711,12 +3007,23 @@ fn detect_foreground_agents(sources: &[(String, ProcessFocusHints)]) -> Vec<Stri
         .get(&fg_pid)
         .map(|(_, exe)| exe.as_str())
         .unwrap_or("");
+    let fg_ssh_host = extract_ssh_host_from_title(&fg_title);
 
-    let mut matched = Vec::new();
+    let mut matched: Vec<ForegroundAgentContext> = Vec::new();
     let mut push = |id: &str| {
-        if !matched.iter().any(|existing| existing == id) {
-            matched.push(id.to_owned());
+        if matched.iter().any(|existing| existing.agent == id) {
+            return;
         }
+        let scoped_by_host = id == "antigravity";
+        matched.push(ForegroundAgentContext {
+            agent: id.to_owned(),
+            remote_host: if scoped_by_host {
+                fg_ssh_host.clone()
+            } else {
+                None
+            },
+            scoped_by_host,
+        });
     };
 
     if matches!(fg_exe, "deepseek harness.exe" | "dsh.exe") {
@@ -2741,7 +3048,9 @@ fn detect_foreground_agents(sources: &[(String, ProcessFocusHints)]) -> Vec<Stri
 }
 
 #[cfg(not(windows))]
-fn detect_foreground_agents(_sources: &[(String, ProcessFocusHints)]) -> Vec<String> {
+fn detect_foreground_contexts(
+    _sources: &[(String, ProcessFocusHints)],
+) -> Vec<ForegroundAgentContext> {
     Vec::new()
 }
 
@@ -3507,12 +3816,12 @@ mod tests {
             (24044, "pet.ts - starcried - antigravity".to_owned()),
         ];
         assert_eq!(
-            select_best_window_index(&windows, &[24044], Some("StarCried"), "antigravity"),
+            select_best_window_index(&windows, &[24044], Some("StarCried"), "antigravity", None),
             Some(1)
         );
         // Generic agent title falls back to Z-order (index 0 = most recently active).
         assert_eq!(
-            select_best_window_index(&windows, &[24044], Some("Antigravity"), "antigravity"),
+            select_best_window_index(&windows, &[24044], Some("Antigravity"), "antigravity", None),
             Some(0)
         );
 
@@ -3522,9 +3831,120 @@ mod tests {
             (5002, "windows powershell".to_owned()),
         ];
         assert_eq!(
-            select_best_window_index(&terminals, &[5002, 1000], Some("proj-b"), "codex"),
+            select_best_window_index(&terminals, &[5002, 1000], Some("proj-b"), "codex", None),
             Some(1)
         );
+    }
+
+    #[test]
+    fn disambiguates_local_and_multiple_ssh_antigravity_windows_with_same_project_name() {
+        assert_eq!(
+            extract_ssh_host_from_title("StarCried - Antigravity (SSH: gpu-1)"),
+            Some("gpu-1".to_owned())
+        );
+        assert_eq!(
+            extract_ssh_host_from_title("main.py - StarCried [SSH: prod.lab_02] - Antigravity"),
+            Some("prod.lab_02".to_owned())
+        );
+        assert_eq!(extract_ssh_host_from_title("StarCried - Antigravity"), None);
+        assert_eq!(
+            extract_ssh_host_from_title("StarCried (SSH: -oBadFlag)"),
+            None
+        );
+
+        // SSH gpu-1 is higher in Z-order, local StarCried is second, SSH gpu-2 is third.
+        let windows = vec![
+            (24044, "starcried - antigravity (ssh: gpu-1)".to_owned()),
+            (24044, "starcried - antigravity".to_owned()),
+            (24044, "starcried - antigravity [ssh: gpu-2]".to_owned()),
+        ];
+        // Local session picks local window (idx 1), not higher Z-order SSH window.
+        assert_eq!(
+            select_best_window_index(&windows, &[24044], Some("StarCried"), "antigravity", None),
+            Some(1)
+        );
+        // SSH gpu-2 session picks gpu-2 window (idx 2).
+        assert_eq!(
+            select_best_window_index(
+                &windows,
+                &[],
+                Some("StarCried"),
+                "antigravity",
+                Some("gpu-2")
+            ),
+            Some(2)
+        );
+        // SSH gpu-1 session picks gpu-1 window (idx 0).
+        assert_eq!(
+            select_best_window_index(
+                &windows,
+                &[],
+                Some("StarCried"),
+                "antigravity",
+                Some("gpu-1")
+            ),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn dispatch_remote_request_stamps_host_strips_pids_blocks_dsh_connect_and_cleans_up() {
+        let emitter = Arc::new(RecordingEmitter::default());
+        let server = HubServer::start(None, emitter.clone()).unwrap();
+        let source_id = Uuid::new_v4().to_string();
+
+        // Remote SSH relays cannot hijack local DSH connection endpoint.
+        let (status, _) = server.dispatch_remote_request(
+            "gpu-1",
+            "POST",
+            "/v1/dsh/connect",
+            Some(json!({ "protocolVersion": 1, "url": "dsh-inochi2d-pet://connect?port=1&token=a&instance=b" })),
+        );
+        assert_eq!(status, 403);
+
+        // Remote event forcibly stamps remoteHost="gpu-1", ignores spoofed host and Linux PIDs.
+        let (status, _) = server.dispatch_remote_request(
+            "gpu-1",
+            "POST",
+            "/v1/event",
+            Some(json!({
+                "protocolVersion": 1,
+                "sourceId": source_id,
+                "agent": "antigravity",
+                "name": "Antigravity",
+                "state": "working",
+                "activity": "editing",
+                "sessionTitle": "ml-lab",
+                "remoteHost": "spoofed-host",
+                "pid": 999999,
+                "windowPid": 888888
+            })),
+        );
+        assert_eq!(status, 204);
+
+        let sources = server.active_sources();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].remote_host.as_deref(), Some("gpu-1"));
+        assert!(sources[0].can_focus);
+        // Linux PIDs must not be stored (otherwise Windows is_pid_alive would reap remote sources).
+        {
+            let inner = server.inner.lock().unwrap();
+            let rec = inner.sources.get(&source_id).unwrap();
+            assert_eq!(rec.pid, None);
+            assert_eq!(rec.window_pid, None);
+        }
+
+        // Removing remote host sources cleans up everything for gpu-1.
+        server.remove_remote_host_sources("gpu-1");
+        assert!(server.active_sources().is_empty());
+        assert!(emitter
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, payload)| name == "hub-source-removed" && payload["sourceId"] == source_id));
+
+        server.stop();
     }
 
     #[test]

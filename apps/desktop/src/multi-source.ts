@@ -28,6 +28,7 @@ export interface AgentPresence {
   readonly state: PetState;
   readonly working: boolean;
   readonly sessionTitle?: string | undefined;
+  readonly remoteHost?: string | undefined;
   readonly sessionRef?: string | undefined;
   readonly hubSourceId?: string | undefined;
   readonly canFocus: boolean;
@@ -35,6 +36,12 @@ export interface AgentPresence {
   readonly unreadAt: number;
   readonly lastCompletedAt: number;
   readonly lastActiveAt: number;
+}
+
+export interface ForegroundAgentContext {
+  readonly agent: string;
+  readonly remoteHost?: string | null | undefined;
+  readonly scopedByHost?: boolean | undefined;
 }
 
 export interface HubStateEvent {
@@ -48,6 +55,7 @@ export interface HubStateEvent {
   readonly bubble?: PetBubble;
   readonly toolName?: string;
   readonly sessionTitle?: string;
+  readonly remoteHost?: string;
   readonly emittedAt: number;
 }
 
@@ -57,6 +65,7 @@ export interface HubSourceSummary {
   readonly name: string;
   readonly persistent: boolean;
   readonly sessionTitle?: string | null;
+  readonly remoteHost?: string | null;
   readonly canFocus: boolean;
 }
 
@@ -85,6 +94,7 @@ interface HubEntry {
   persistent: boolean;
   canFocus: boolean;
   sessionTitle?: string | undefined;
+  remoteHost?: string | undefined;
   state: PetState;
   activity?: PetActivity | undefined;
   bubble?: PetBubble | undefined;
@@ -95,6 +105,9 @@ interface HubEntry {
 interface UnreadSessionEntry {
   kind: "completed" | "attention";
   at: number;
+  sourceId?: string | undefined;
+  sessionTitle?: string | undefined;
+  remoteHost?: string | undefined;
 }
 
 interface AgentMeta {
@@ -102,6 +115,7 @@ interface AgentMeta {
   lastStateBySession: Map<string, PetState>;
   unreadSessions: Map<string, UnreadSessionEntry>;
   lastSessionTitle?: string | undefined;
+  lastRemoteHost?: string | undefined;
   lastCompletedAt: number;
   lastActiveAt: number;
 }
@@ -144,22 +158,31 @@ function isPreviewableState(state: PetState): boolean {
   );
 }
 
+function normalizeRemoteHost(host: string | null | undefined): string {
+  return (host ?? "").trim().toLowerCase();
+}
+
 function summarizeUnread(unreadSessions: ReadonlyMap<string, UnreadSessionEntry>): {
   unread: AgentUnreadKind;
   unreadAt: number;
+  target?: UnreadSessionEntry | undefined;
 } {
   if (unreadSessions.size === 0) return { unread: "none", unreadAt: 0 };
-  let attentionAt = 0;
-  let completedAt = 0;
+  let bestAttention: UnreadSessionEntry | undefined;
+  let bestCompleted: UnreadSessionEntry | undefined;
   for (const entry of unreadSessions.values()) {
     if (entry.kind === "attention") {
-      if (entry.at >= attentionAt) attentionAt = entry.at;
-    } else if (entry.at >= completedAt) {
-      completedAt = entry.at;
+      if (!bestAttention || entry.at >= bestAttention.at) bestAttention = entry;
+    } else if (!bestCompleted || entry.at >= bestCompleted.at) {
+      bestCompleted = entry;
     }
   }
-  if (attentionAt > 0) return { unread: "attention", unreadAt: attentionAt };
-  if (completedAt > 0) return { unread: "completed", unreadAt: completedAt };
+  if (bestAttention) {
+    return { unread: "attention", unreadAt: bestAttention.at, target: bestAttention };
+  }
+  if (bestCompleted) {
+    return { unread: "completed", unreadAt: bestCompleted.at, target: bestCompleted };
+  }
   return { unread: "none", unreadAt: 0 };
 }
 
@@ -175,7 +198,7 @@ export class MultiSourceAggregator {
   readonly #hub = new Map<string, HubEntry>();
   readonly #desktopAgents = new Map<string, DesktopAgentPresence>();
   readonly #agentMeta = new Map<string, AgentMeta>();
-  readonly #foregroundAgents = new Set<string>();
+  #foregroundContexts: ForegroundAgentContext[] = [];
   #dshConnected = false;
   #dshSnapshot: PetSnapshot | undefined;
   #sequence = 0;
@@ -245,6 +268,7 @@ export class MultiSourceAggregator {
         persistent: source.persistent,
         canFocus: source.canFocus,
         ...(source.sessionTitle ? { sessionTitle: source.sessionTitle } : {}),
+        ...(source.remoteHost ? { remoteHost: source.remoteHost } : {}),
         state: "idle",
         activity: "idle",
         emittedAt: now,
@@ -263,6 +287,7 @@ export class MultiSourceAggregator {
         : event.state === "error"
           ? now + ERROR_LATCH_MS
           : undefined;
+    const remoteHost = event.remoteHost ?? existing?.remoteHost;
     this.#hub.set(event.sourceId, {
       sourceId: event.sourceId,
       agent: event.agent,
@@ -272,6 +297,7 @@ export class MultiSourceAggregator {
       ...(event.sessionTitle ?? existing?.sessionTitle
         ? { sessionTitle: event.sessionTitle ?? existing?.sessionTitle }
         : {}),
+      ...(remoteHost ? { remoteHost } : {}),
       state: event.state,
       ...(event.activity ? { activity: event.activity } : {}),
       ...(bubble ? { bubble } : {}),
@@ -294,14 +320,30 @@ export class MultiSourceAggregator {
    * unread dots while focused.
    */
   syncForegroundAgents(agentIds: readonly string[]): boolean {
-    this.#foregroundAgents.clear();
+    return this.syncForegroundContexts(
+      agentIds.map(agent => ({ agent, scopedByHost: false })),
+    );
+  }
+
+  /**
+   * Window-aware foreground sync: for host-scoped Agents (e.g. Antigravity local
+   * vs. SSH windows), focusing one window only clears and suppresses unread dots
+   * belonging to that window's host (`undefined` = local, `<host>` = SSH host).
+   */
+  syncForegroundContexts(contexts: readonly ForegroundAgentContext[]): boolean {
+    this.#foregroundContexts = contexts.map(ctx => ({
+      agent: ctx.agent,
+      ...(ctx.remoteHost ? { remoteHost: ctx.remoteHost } : {}),
+      scopedByHost: ctx.scopedByHost === true,
+    }));
     let changed = false;
-    for (const id of agentIds) {
-      this.#foregroundAgents.add(id);
-      const meta = this.#agentMeta.get(id);
-      if (meta && meta.unreadSessions.size > 0) {
-        meta.unreadSessions.clear();
-        changed = true;
+    for (const [agentId, meta] of this.#agentMeta) {
+      if (meta.unreadSessions.size === 0) continue;
+      for (const [sessionKey, entry] of meta.unreadSessions) {
+        if (this.#isForegroundFor(agentId, entry.remoteHost)) {
+          meta.unreadSessions.delete(sessionKey);
+          changed = true;
+        }
       }
     }
     if (changed) {
@@ -310,10 +352,26 @@ export class MultiSourceAggregator {
     return changed;
   }
 
-  markAgentRead(agentId: string): boolean {
+  markAgentRead(
+    agentId: string,
+    scope?: { scopedByHost?: boolean | undefined; remoteHost?: string | undefined },
+  ): boolean {
     const meta = this.#agentMeta.get(agentId);
     if (!meta || meta.unreadSessions.size === 0) return false;
-    meta.unreadSessions.clear();
+    let changed = false;
+    if (scope?.scopedByHost) {
+      const targetHost = normalizeRemoteHost(scope.remoteHost);
+      for (const [sessionKey, entry] of meta.unreadSessions) {
+        if (normalizeRemoteHost(entry.remoteHost) === targetHost) {
+          meta.unreadSessions.delete(sessionKey);
+          changed = true;
+        }
+      }
+    } else {
+      meta.unreadSessions.clear();
+      changed = true;
+    }
+    if (!changed) return false;
     this.#onChange(this.#select(this.#clock.now()));
     return true;
   }
@@ -423,9 +481,19 @@ export class MultiSourceAggregator {
     this.#hub.clear();
     this.#desktopAgents.clear();
     this.#agentMeta.clear();
-    this.#foregroundAgents.clear();
+    this.#foregroundContexts = [];
     this.#dshConnected = false;
     this.#dshSnapshot = undefined;
+  }
+
+  #isForegroundFor(agentId: string, remoteHost: string | undefined): boolean {
+    const normalized = normalizeRemoteHost(remoteHost);
+    for (const ctx of this.#foregroundContexts) {
+      if (ctx.agent !== agentId) continue;
+      if (!ctx.scopedByHost) return true;
+      if (normalizeRemoteHost(ctx.remoteHost) === normalized) return true;
+    }
+    return false;
   }
 
   #emit(): AggregatedSelection {
@@ -443,8 +511,17 @@ export class MultiSourceAggregator {
       name: string;
       state: PetState;
       working: boolean;
-      sessions: Map<string, PetState>;
+      sessions: Map<
+        string,
+        {
+          state: PetState;
+          sourceId?: string | undefined;
+          sessionTitle?: string | undefined;
+          remoteHost?: string | undefined;
+        }
+      >;
       sessionTitle?: string | undefined;
+      remoteHost?: string | undefined;
       sessionRef?: string | undefined;
       hubSourceId?: string | undefined;
       canFocus: boolean;
@@ -458,8 +535,17 @@ export class MultiSourceAggregator {
         name: string;
         state: PetState;
         working: boolean;
-        sessions: Map<string, PetState>;
+        sessions: Map<
+          string,
+          {
+            state: PetState;
+            sourceId?: string | undefined;
+            sessionTitle?: string | undefined;
+            remoteHost?: string | undefined;
+          }
+        >;
         sessionTitle?: string | undefined;
+        remoteHost?: string | undefined;
         sessionRef?: string | undefined;
         hubSourceId?: string | undefined;
         canFocus: boolean;
@@ -476,7 +562,7 @@ export class MultiSourceAggregator {
         name: snap?.source?.name ?? "DSH",
         state,
         working: isWorkingState(state),
-        sessions: new Map([[sessionKey, state]]),
+        sessions: new Map([[sessionKey, { state, sessionTitle: snap?.session?.title }]]),
         sessionTitle: snap?.session?.title,
         sessionRef: snap?.session?.ref,
         canFocus: true,
@@ -487,6 +573,12 @@ export class MultiSourceAggregator {
     for (const entry of this.#hub.values()) {
       const expiredLatch = entry.latchUntil !== undefined && entry.latchUntil <= now;
       const state: PetState = expiredLatch ? "idle" : entry.state;
+      const sessionInfo = {
+        state,
+        sourceId: entry.sourceId,
+        sessionTitle: entry.sessionTitle,
+        remoteHost: entry.remoteHost,
+      };
       const prev = grouped.get(entry.agent);
       if (!prev) {
         grouped.set(entry.agent, {
@@ -494,15 +586,16 @@ export class MultiSourceAggregator {
           name: entry.name,
           state,
           working: isWorkingState(state),
-          sessions: new Map([[entry.sourceId, state]]),
+          sessions: new Map([[entry.sourceId, sessionInfo]]),
           sessionTitle: entry.sessionTitle,
+          remoteHost: entry.remoteHost,
           hubSourceId: entry.sourceId,
           canFocus: entry.canFocus,
           emittedAt: entry.emittedAt,
         });
         continue;
       }
-      prev.sessions.set(entry.sourceId, state);
+      prev.sessions.set(entry.sourceId, sessionInfo);
       const working = prev.working || isWorkingState(state);
       const outranks =
         STATE_PRIORITY[state] > STATE_PRIORITY[prev.state] ||
@@ -525,6 +618,7 @@ export class MultiSourceAggregator {
           working,
           sessions: prev.sessions,
           sessionTitle: entry.sessionTitle ?? prev.sessionTitle,
+          remoteHost: entry.remoteHost,
           hubSourceId: bestFocusSourceId,
           canFocus: prev.canFocus || entry.canFocus,
           emittedAt: entry.emittedAt,
@@ -564,7 +658,6 @@ export class MultiSourceAggregator {
       }
     }
     for (const [id, info] of online) {
-      const isForeground = this.#foregroundAgents.has(id);
       const distinctTitle =
         info.sessionTitle && info.sessionTitle !== info.name ? info.sessionTitle : undefined;
       let meta = this.#agentMeta.get(id);
@@ -574,16 +667,26 @@ export class MultiSourceAggregator {
           lastStateBySession: new Map(),
           unreadSessions: new Map(),
           ...(distinctTitle ? { lastSessionTitle: distinctTitle } : {}),
+          ...(info.remoteHost ? { lastRemoteHost: info.remoteHost } : {}),
           lastCompletedAt: 0,
           lastActiveAt: now,
         };
         this.#agentMeta.set(id, meta);
-      } else if (distinctTitle) {
-        meta.lastSessionTitle = distinctTitle;
+      } else {
+        if (distinctTitle) {
+          meta.lastSessionTitle = distinctTitle;
+        }
+        if (info.sessions.size > 0) {
+          meta.lastRemoteHost = info.remoteHost;
+        }
       }
 
-      if (isForeground && meta.unreadSessions.size > 0) {
-        meta.unreadSessions.clear();
+      if (meta.unreadSessions.size > 0) {
+        for (const [sessionKey, entry] of meta.unreadSessions) {
+          if (this.#isForegroundFor(id, entry.remoteHost)) {
+            meta.unreadSessions.delete(sessionKey);
+          }
+        }
       }
 
       for (const trackedKey of meta.lastStateBySession.keys()) {
@@ -592,23 +695,41 @@ export class MultiSourceAggregator {
         }
       }
 
-      for (const [sessionKey, state] of info.sessions) {
+      for (const [sessionKey, session] of info.sessions) {
+        const { state } = session;
         const prevState = meta.lastStateBySession.get(sessionKey);
+        const sessionForeground = this.#isForegroundFor(id, session.remoteHost);
         if (state !== prevState) {
           if (state !== "idle") {
             meta.lastActiveAt = now;
           }
+          const unreadDistinctTitle =
+            session.sessionTitle && session.sessionTitle !== info.name
+              ? session.sessionTitle
+              : undefined;
           if (isWorkingState(state)) {
             meta.unreadSessions.delete(sessionKey);
           } else if (state === "completed") {
             meta.lastCompletedAt = now;
-            if (!isForeground) {
-              meta.unreadSessions.set(sessionKey, { kind: "completed", at: now });
+            if (!sessionForeground) {
+              meta.unreadSessions.set(sessionKey, {
+                kind: "completed",
+                at: now,
+                sourceId: session.sourceId,
+                sessionTitle: unreadDistinctTitle,
+                remoteHost: session.remoteHost,
+              });
             }
           } else {
             const attention = unreadKindForState(state);
-            if (attention === "attention" && !isForeground) {
-              meta.unreadSessions.set(sessionKey, { kind: "attention", at: now });
+            if (attention === "attention" && !sessionForeground) {
+              meta.unreadSessions.set(sessionKey, {
+                kind: "attention",
+                at: now,
+                sourceId: session.sourceId,
+                sessionTitle: unreadDistinctTitle,
+                remoteHost: session.remoteHost,
+              });
             }
           }
           meta.lastStateBySession.set(sessionKey, state);
@@ -632,6 +753,23 @@ export class MultiSourceAggregator {
       const summary = meta
         ? summarizeUnread(meta.unreadSessions)
         : { unread: "none" as const, unreadAt: 0 };
+      const preferUnreadTarget =
+        summary.target !== undefined &&
+        (info.state === "idle" ||
+          normalizeRemoteHost(summary.target.remoteHost) !== normalizeRemoteHost(info.remoteHost));
+      const targetHubSourceId = preferUnreadTarget
+        ? summary.target?.sourceId && this.#hub.has(summary.target.sourceId)
+          ? summary.target.sourceId
+          : undefined
+        : info.hubSourceId;
+      const targetSessionTitle = preferUnreadTarget
+        ? summary.target?.sessionTitle ?? distinctLive ?? meta?.lastSessionTitle ?? info.sessionTitle
+        : distinctLive ?? meta?.lastSessionTitle ?? info.sessionTitle;
+      const targetRemoteHost = preferUnreadTarget
+        ? summary.target?.remoteHost
+        : info.sessions.size > 0
+          ? info.remoteHost
+          : meta?.lastRemoteHost;
       items.push({
         order: meta?.firstSeenOrder ?? 0,
         presence: {
@@ -639,9 +777,10 @@ export class MultiSourceAggregator {
           name: info.name,
           state: info.state,
           working: info.working,
-          sessionTitle: distinctLive ?? meta?.lastSessionTitle ?? info.sessionTitle,
+          sessionTitle: targetSessionTitle,
+          remoteHost: targetRemoteHost,
           sessionRef: info.sessionRef,
-          hubSourceId: info.hubSourceId,
+          hubSourceId: targetHubSourceId,
           canFocus: info.canFocus,
           unread: summary.unread,
           unreadAt: summary.unreadAt,
@@ -696,6 +835,7 @@ export class MultiSourceAggregator {
     const source: PetSource = {
       id: entry.agent,
       name: entry.name,
+      ...(entry.remoteHost ? { remoteHost: entry.remoteHost } : {}),
       capabilities: {
         billing: false,
         questions: false,

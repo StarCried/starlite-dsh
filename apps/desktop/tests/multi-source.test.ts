@@ -599,4 +599,85 @@ describe("MultiSourceAggregator & PetAgentBar", () => {
     bar.destroy();
     aggregator.destroy();
   });
+
+  it("isolates foreground unread clearing and click targeting across local and multiple SSH Antigravity hosts", () => {
+    const { clock, advance } = makeClock();
+    const aggregator = new MultiSourceAggregator(() => {}, clock);
+
+    const SRC_AG_LOCAL = "12345678-1234-4234-8234-123456789ac1";
+    const SRC_AG_GPU1 = "12345678-1234-4234-8234-123456789ac2";
+    const SRC_AG_GPU2 = "12345678-1234-4234-8234-123456789ac3";
+
+    // User is currently looking at SSH gpu-1 window.
+    aggregator.syncForegroundContexts([
+      { agent: "antigravity", remoteHost: "gpu-1", scopedByHost: true },
+    ]);
+
+    // Local Antigravity finishes in background -> MUST still get unread red dot even though gpu-1 is foreground!
+    aggregator.updateHubEvent({
+      sourceId: SRC_AG_LOCAL,
+      agent: "antigravity",
+      name: "Antigravity",
+      persistent: false,
+      canFocus: true,
+      state: "completed",
+      sessionTitle: "StarCried",
+      emittedAt: 10_000,
+    });
+    let ag = aggregator.onlineAgents().find(a => a.id === "antigravity")!;
+    expect(ag.unread).toBe("completed");
+    expect(ag.remoteHost).toBeUndefined();
+
+    // SSH gpu-1 finishes while user is looking at gpu-1 -> does NOT add unread for gpu-1; local unread stays intact.
+    advance(100);
+    aggregator.updateHubEvent({
+      sourceId: SRC_AG_GPU1,
+      agent: "antigravity",
+      name: "Antigravity",
+      persistent: false,
+      canFocus: true,
+      state: "completed",
+      sessionTitle: "ml-train",
+      remoteHost: "gpu-1",
+      emittedAt: 10_100,
+    });
+    ag = aggregator.onlineAgents().find(a => a.id === "antigravity")!;
+    expect(ag.unread).toBe("completed");
+    expect(ag.remoteHost).toBeUndefined();
+    expect(ag.sessionTitle).toBe("StarCried");
+
+    // SSH gpu-2 finishes later in background -> becomes newest unread target (gpu-2).
+    advance(200);
+    aggregator.updateHubEvent({
+      sourceId: SRC_AG_GPU2,
+      agent: "antigravity",
+      name: "Antigravity",
+      persistent: false,
+      canFocus: true,
+      state: "completed",
+      sessionTitle: "inference",
+      remoteHost: "gpu-2",
+      emittedAt: 10_300,
+    });
+    ag = aggregator.onlineAgents().find(a => a.id === "antigravity")!;
+    expect(ag.unread).toBe("completed");
+    expect(ag.remoteHost).toBe("gpu-2");
+    expect(ag.sessionTitle).toBe("inference");
+    expect(ag.hubSourceId).toBe(SRC_AG_GPU2);
+
+    // Clicking the single Antigravity icon jumps to gpu-2 and marks ONLY gpu-2 read -> local unread remains!
+    expect(aggregator.markAgentRead("antigravity", { scopedByHost: true, remoteHost: "gpu-2" })).toBe(true);
+    ag = aggregator.onlineAgents().find(a => a.id === "antigravity")!;
+    expect(ag.unread).toBe("completed");
+    expect(ag.remoteHost).toBeUndefined();
+    expect(ag.sessionTitle).toBe("StarCried");
+
+    // Alt+Tabbing to local Antigravity clears local unread cleanly.
+    aggregator.syncForegroundContexts([{ agent: "antigravity", scopedByHost: true }]);
+    ag = aggregator.onlineAgents().find(a => a.id === "antigravity")!;
+    expect(ag.unread).toBe("none");
+    expect(aggregator.hasUnreadAgents()).toBe(false);
+
+    aggregator.destroy();
+  });
 });

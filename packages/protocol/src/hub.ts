@@ -16,6 +16,7 @@ export interface PetSourceCapabilities {
 export interface PetSource {
   readonly id: string;
   readonly name: string;
+  readonly remoteHost?: string;
   readonly capabilities?: PetSourceCapabilities;
 }
 
@@ -36,6 +37,7 @@ export interface HubSourceRegistration {
   readonly pid?: number;
   readonly windowPid?: number;
   readonly sessionTitle?: string;
+  readonly remoteHost?: string;
 }
 
 export type HubPetState =
@@ -59,6 +61,7 @@ export interface HubEventInput {
   readonly bubble?: { readonly kind: HubBubbleKind; readonly text: string };
   readonly toolName?: string;
   readonly sessionTitle?: string;
+  readonly remoteHost?: string;
   readonly persistent?: boolean;
   readonly pid?: number;
   readonly windowPid?: number;
@@ -94,10 +97,22 @@ const HUB_BUBBLE_KINDS = new Set<string>([
   "notice",
 ]);
 
+export function isValidRemoteHost(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(value);
+}
+
+export function parseRemoteHost(value: unknown): string {
+  if (!isValidRemoteHost(value)) {
+    throw new Error("invalid remote host identifier");
+  }
+  return value;
+}
+
 export function parsePetSource(value: unknown): PetSource {
-  const row = object(value, ["id", "name", "capabilities"]);
+  const row = object(value, ["id", "name", "remoteHost", "capabilities"]);
   const id = slug(row.id);
   const name = safeText(row.name, 60);
+  const remoteHost = row.remoteHost === undefined ? undefined : parseRemoteHost(row.remoteHost);
   let capabilities: PetSourceCapabilities | undefined;
   if (row.capabilities !== undefined) {
     const cap = object(row.capabilities, ["billing", "questions", "navigation", "control"]);
@@ -111,6 +126,7 @@ export function parsePetSource(value: unknown): PetSource {
   return {
     id,
     name,
+    ...(remoteHost ? { remoteHost } : {}),
     ...(capabilities ? { capabilities } : {}),
   };
 }
@@ -140,6 +156,7 @@ export function parseHubSourceRegistration(value: unknown): HubSourceRegistratio
     "pid",
     "windowPid",
     "sessionTitle",
+    "remoteHost",
   ]);
   if (row.protocolVersion !== HUB_PROTOCOL_VERSION) {
     throw new Error("unsupported hub protocol version");
@@ -153,6 +170,7 @@ export function parseHubSourceRegistration(value: unknown): HubSourceRegistratio
     ...(row.pid === undefined ? {} : { pid: safeInt(row.pid, 1, 2_147_483_647) }),
     ...(row.windowPid === undefined ? {} : { windowPid: safeInt(row.windowPid, 1, 2_147_483_647) }),
     ...(row.sessionTitle === undefined ? {} : { sessionTitle: safeText(row.sessionTitle, 120) }),
+    ...(row.remoteHost === undefined ? {} : { remoteHost: parseRemoteHost(row.remoteHost) }),
   };
   return bounded(result);
 }
@@ -168,6 +186,7 @@ export function parseHubEventInput(value: unknown): HubEventInput {
     "bubble",
     "toolName",
     "sessionTitle",
+    "remoteHost",
     "persistent",
     "pid",
     "windowPid",
@@ -200,6 +219,7 @@ export function parseHubEventInput(value: unknown): HubEventInput {
     ...(bubble ? { bubble } : {}),
     ...(row.toolName === undefined ? {} : { toolName: singleLineText(row.toolName, 60) }),
     ...(row.sessionTitle === undefined ? {} : { sessionTitle: singleLineText(row.sessionTitle, 120) }),
+    ...(row.remoteHost === undefined ? {} : { remoteHost: parseRemoteHost(row.remoteHost) }),
     ...(row.persistent === undefined ? {} : { persistent: bool(row.persistent) }),
     ...(row.pid === undefined ? {} : { pid: safeInt(row.pid, 1, 2_147_483_647) }),
     ...(row.windowPid === undefined ? {} : { windowPid: safeInt(row.windowPid, 1, 2_147_483_647) }),

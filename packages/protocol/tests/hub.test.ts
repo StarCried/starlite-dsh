@@ -99,6 +99,17 @@ describe("hub protocol", () => {
     expect(event.activity).toBe("editing");
     expect(() => parseHubEventInput({ ...event, state: "bogus" })).toThrow();
     expect(() => parseHubEventInput({ ...event, unknown: 1 })).toThrow();
+
+    const remoteEvent = parseHubEventInput({
+      ...event,
+      agent: "antigravity",
+      name: "Antigravity",
+      remoteHost: "gpu-1.lab_01",
+    });
+    expect(remoteEvent.remoteHost).toBe("gpu-1.lab_01");
+    expect(() => parseHubEventInput({ ...event, remoteHost: "-oProxyCommand=bad" })).toThrow();
+    expect(() => parseHubEventInput({ ...event, remoteHost: "host with space" })).toThrow();
+    expect(() => parseHubEventInput({ ...event, remoteHost: "*.example.com" })).toThrow();
   });
 
   it("validates hub control command requests strictly", () => {

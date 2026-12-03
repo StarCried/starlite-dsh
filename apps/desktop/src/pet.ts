@@ -13,7 +13,7 @@ import {parsePetConnectionUrl, type ControlDesktopReport, type ControlFrame} fro
 import type { PetSnapshot, WidgetController } from "./vendor-types.js";
 import type { DesktopSettings, ModelAdjustments } from "./types.js";
 import { StatusConnection } from "./connection.js";
-import { MultiSourceAggregator, type AgentPresence, type AggregatedSelection, type DesktopAgentPresence, type HubSourceSummary, type HubStateEvent } from "./multi-source.js";
+import { MultiSourceAggregator, type AgentPresence, type AggregatedSelection, type DesktopAgentPresence, type ForegroundAgentContext, type HubSourceSummary, type HubStateEvent } from "./multi-source.js";
 import { AGENT_BAR_RESERVE, PetAgentBar } from "./agent-bar.js";
 import { applyResolvedAgentIcons, missingAgentIconIds, type AgentIconUrls } from "./agent-icons.js";
 import { createModelSlot, createQuickMenu, createVisitorToolbar, loadModelDragGesture, mountModel } from "./renderer.js";
@@ -293,10 +293,10 @@ export async function startPet(): Promise<void> {
   };
   const refreshForegroundAgents = () => {
     if (closing || !connected || !sources) return;
-    void Promise.resolve(invoke<string[]>("get_foreground_agent_ids"))
-      .then(ids => {
-        if (!closing && Array.isArray(ids)) {
-          sources?.syncForegroundAgents(ids);
+    void Promise.resolve(invoke<ForegroundAgentContext[]>("get_foreground_agent_contexts"))
+      .then(contexts => {
+        if (!closing && Array.isArray(contexts)) {
+          sources?.syncForegroundContexts(contexts);
         }
       })
       .catch(() => {});
@@ -853,20 +853,34 @@ export async function startPet(): Promise<void> {
   const focusAgentWithFallback = (target: AgentPresence | undefined) => {
     if (!connected || !target) return;
     const ref = target.sessionRef ?? latestSnapshot?.session?.ref;
-    sources?.markAgentRead(target.id);
+    sources?.markAgentRead(
+      target.id,
+      target.id === "antigravity"
+        ? { scopedByHost: true, remoteHost: target.remoteHost }
+        : undefined,
+    );
     const focusTitle = target.sessionTitle && target.sessionTitle !== target.name ? target.sessionTitle : null;
+    const focusRemoteHost = target.remoteHost ?? null;
     const action =
       target.id === "dsh" && connection && dshConnected
         ? openDisplayedDsh(
             connection,
             ref,
             controlChannel === "dsh" ? presenter?.owner?.leaseId : undefined,
-          ).catch(() => invoke("hub_focus_agent", { agent: "dsh", sessionTitle: focusTitle }))
+          ).catch(() => invoke("hub_focus_agent", { agent: "dsh", sessionTitle: focusTitle, remoteHost: null }))
         : target.hubSourceId
           ? invoke("hub_focus_source", { sourceId: target.hubSourceId }).catch(() =>
-              invoke("hub_focus_agent", { agent: target.id, sessionTitle: focusTitle }),
+              invoke("hub_focus_agent", {
+                agent: target.id,
+                sessionTitle: focusTitle,
+                remoteHost: focusRemoteHost,
+              }),
             )
-          : invoke("hub_focus_agent", { agent: target.id, sessionTitle: focusTitle });
+          : invoke("hub_focus_agent", {
+              agent: target.id,
+              sessionTitle: focusTitle,
+              remoteHost: focusRemoteHost,
+            });
     void action.catch(() => {
       // Preserve the session's authored bubble while it owns presentation.
       if (!presenter?.busy && settings.preferences.bubblesVisible !== false && !latestSnapshot?.inputRequest) {

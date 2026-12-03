@@ -268,6 +268,7 @@ pub struct HubServer {
     scan_desktop: bool,
     shutdown: Arc<AtomicBool>,
     inner: Arc<Mutex<HubInner>>,
+    ssh_relays: Mutex<crate::ssh_relay::SshRelayManager>,
     emitter: Arc<dyn HubEmitter>,
 }
 
@@ -350,6 +351,7 @@ impl HubServer {
                 desktop_agents: initial_desktop_agents,
                 ..HubInner::default()
             })),
+            ssh_relays: Mutex::new(crate::ssh_relay::SshRelayManager::default()),
             emitter,
         });
 
@@ -372,6 +374,9 @@ impl HubServer {
     pub fn stop(&self) {
         if self.shutdown.swap(true, Ordering::SeqCst) {
             return;
+        }
+        if let Ok(mut relays) = self.ssh_relays.lock() {
+            relays.stop_all(self);
         }
         let frames = self.release_lease_locked("unavailable");
         for frame in frames {
@@ -496,6 +501,15 @@ impl HubServer {
             return Vec::new();
         };
         inner.desktop_agents.clone()
+    }
+
+    fn reconcile_ssh_relays(self: &Arc<Self>) {
+        if !self.scan_desktop || self.shutdown.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Ok(mut relays) = self.ssh_relays.lock() {
+            relays.reconcile(self);
+        }
     }
 
     fn refresh_desktop_agents(&self) {
@@ -1492,6 +1506,7 @@ fn accept_loop(listener: TcpListener, server: Arc<HubServer>, active: Arc<Atomic
 }
 
 fn watchdog_loop(server: Arc<HubServer>) {
+    server.reconcile_ssh_relays();
     while !server.shutdown.load(Ordering::Relaxed) {
         thread::sleep(WATCHDOG_INTERVAL);
         if server.shutdown.load(Ordering::Relaxed) {
@@ -1499,6 +1514,7 @@ fn watchdog_loop(server: Arc<HubServer>) {
         }
         server.sweep_expired();
         server.refresh_desktop_agents();
+        server.reconcile_ssh_relays();
     }
 }
 
@@ -3417,6 +3433,15 @@ fn extract_exe_icon_data_url(exe_path: &Path) -> Option<String> {
             standard_base64_encode(&ico)
         ))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn start_test_hub_server() -> Arc<HubServer> {
+    struct NoopEmitter;
+    impl HubEmitter for NoopEmitter {
+        fn emit_json(&self, _event: &str, _payload: Value) {}
+    }
+    HubServer::start(None, Arc::new(NoopEmitter)).unwrap()
 }
 
 #[cfg(test)]

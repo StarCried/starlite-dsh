@@ -8,6 +8,7 @@ mod model_viewport;
 mod native_messages;
 mod session_stage;
 mod settings;
+mod ssh_relay;
 mod startup;
 mod tray;
 mod vrm;

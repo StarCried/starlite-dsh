@@ -1,5 +1,15 @@
 # 版本变化
 
+## 0.4.0
+
+### Minor Changes
+
+- Add overhead hover Agent switcher with working orbit animation, hover bubble preview, multi-window focus, tray restoration, Codex ephemeral thread filtering, and on-demand Antigravity Remote SSH support:
+  
+  - **Overhead Agent bar & multi-session UX**: Show centered official icons overhead on hover, replace text Agent prefixes in bubbles with official icons, render a CSS rotating orbit animation for working Agents compatible with per-session unread completion dots, and preview any working Agent's live bubble on icon hover.
+  - **Antigravity Remote SSH support (public-key / `ssh-agent`)**: Add `starlite-bridge ssh-install <host>`, remote user-private Unix socket relay (`starlite-bridge relay`), and an on-demand native OpenSSH stdio relay manager in the Windows companion that connects only for open SSH windows matching `~/.ssh/config`, disambiguates local vs. SSH windows on focus and foreground unread clearing, and shows remote host context in bubbles (hidden in privacy mode).
+  - **Multi-window, tray, DSH & Codex reliability**: Focus exact multi-window workspaces by title and process tree, restore tray-hidden DSH and Codex windows cleanly, auto-reconnect DSH over the authenticated local Hub after companion restarts, format semantic tool activities and clean MCP tool names, and ignore Codex ephemeral background/subagent threads so idle Codex never triggers false "thinking" status.
+
 ## 0.3.0
 
 ### Minor Changes

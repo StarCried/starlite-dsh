@@ -54,7 +54,7 @@ dsh --profile web
 
 单击模型回应并查看费用；双击优先打开有未读提醒或最新完成对话的 Agent 窗口（无完成记录时打开当前会话或 DSH）；拖动身体移动桌宠。右键打开快捷菜单，选择「更多设置」或使用托盘打开设置。工作气泡可选精简／详细模式，普通问题可直接在气泡里选择或输入。
 
-靠近模型时，脚下显示缩小／放大、气泡与暂时隐藏按钮，头顶居中显示运行中的 Agent 官方图标（后台任务完成时带未读红点，点击直达对应窗口）；大小每次改变 10 个百分点，工具条位置保持固定，不重载模型。暂停时仍可使用，隐藏后从托盘恢复。身体移动超过 6 个 CSS 像素才算拖动，透明背景继续穿透。
+靠近模型时，脚下显示缩小／放大、气泡与暂时隐藏按钮，头顶居中显示运行中的 Agent 官方图标（工作中带星轨流光动效，后台任务完成时带未读红点且二者可共存；悬停工作中的图标可预览该 Agent 气泡，点击直达对应窗口）；大小每次改变 10 个百分点，工具条位置保持固定，不重载模型。暂停时仍可使用，隐藏后从托盘恢复。身体移动超过 6 个 CSS 像素才算拖动，透明背景继续穿透。
 
 在 DSH 侧栏「插件」查找 `dsh-starlite`；旧版 DSH 在设置的插件列表中查看。若同一 profile 装过 `dsh-inochi2d-pet`，先移除旧包。桌面版的插件安装与 CLI/Web profile 独立，需要分别安装；一次只连接一个 Host，切换时停止原 Host（桌面版从 DSH 托盘退出），桌宠会在重连期结束后连接等待者。
 
@@ -73,7 +73,7 @@ dsh --profile web
 
 安装阶段没有模型下载脚本。启动 DSH 时，所选示例尚未导入且没有有效下载缓存时，插件从 `github.com/StarCried/starlite/releases/download/` 获取，允许 GitHub 跳转至 `release-assets.githubusercontent.com`。已导入的模型直接复用，升级程序不会重复下载；主动选择「更新示例模型」后，下次启动会获取该示例的新资源。下载不携带 API Key、Cookie 或会话内容；URL、长度及 SHA-256 固定在随包的 `assets/windows-x64/manifest.json` 中。
 
-程序和下载缓存位于 `%LOCALAPPDATA%\StarCried\StarLite\companions`，导入模型与偏好位于 `%APPDATA%\com.starcried.dsh-inochi2d-pet`。插件启动随包的 Windows EXE，DSH 与桌宠通过有临时令牌认证的本机 `127.0.0.1` 随机端口通信。WSL 也使用 Windows 程序和缓存。
+程序和下载缓存位于 `%LOCALAPPDATA%\StarCried\StarLite\companions`，导入模型与偏好位于 `%APPDATA%\com.starcried.dsh-inochi2d-pet`。插件启动随包的 Windows EXE，DSH 与桌宠通过有临时令牌认证的本机 `127.0.0.1` 随机端口通信。WSL 也使用 Windows 程序和缓存。若为 Antigravity 远端 Linux 主机显式安装了 StarLite 插件（`starlite-bridge ssh-install <host>`），桌宠在检测到对应 `~/.ssh/config` 主机的 SSH 窗口打开时，会按需通过本机公钥 OpenSSH stdio 通道建立远端用户私有 Unix Socket 中继（不开 TCP 端口，不外泄本机令牌），窗口关闭后自动断开。
 
 环境光默认开启，可在右键菜单或设置中关闭，已有关闭设置会保留。它只在本机低频读取角色周边的小块颜色，不保存或上传图像；隐藏、暂停或锁屏时停止取色。
 

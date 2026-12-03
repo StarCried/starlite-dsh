@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import {
+  isValidRemoteHost,
   parseControlPerform,
   parseControlStage,
   sanitizeBubbleText,
@@ -10,7 +11,17 @@ import { CodexTitleIndex } from "./codex-titles.js";
 import { codexActivityEvents, defaultAgentDisplayName, normalizeHookEvent } from "./hook.js";
 import type { StarLiteHubClient } from "./hub-client.js";
 
-const SERVER_VERSION: string = createRequire(import.meta.url)("../package.json").version;
+function resolveServerVersion(): string {
+  try {
+    const pkg = createRequire(import.meta.url)("../package.json") as { version?: unknown };
+    if (typeof pkg.version === "string" && pkg.version.trim()) return pkg.version.trim();
+  } catch {
+    // Standalone remote bridge.mjs runs outside the workspace/package directory.
+  }
+  return "0.3.0";
+}
+
+const SERVER_VERSION: string = resolveServerVersion();
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2024-11-05"]);
 
@@ -107,6 +118,7 @@ export interface McpBridgeOptions {
   readonly agent: string;
   readonly name?: string;
   readonly sessionTitle?: string;
+  readonly remoteHost?: string;
   readonly sourceId?: string;
   readonly autoLaunch?: boolean;
   readonly pid?: number;
@@ -127,6 +139,7 @@ export class StarLiteMcpHandler {
   readonly #agent: string;
   readonly #name: string;
   readonly #sessionTitle: string;
+  readonly #remoteHost: string | undefined;
   readonly #autoLaunch: boolean;
   readonly #pid: number | undefined;
   readonly #windowPid: number | undefined;
@@ -144,9 +157,14 @@ export class StarLiteMcpHandler {
       sanitizeBubbleText(options.name ?? defaultAgentDisplayName(this.#agent), 60) || this.#agent;
     this.#sessionTitle =
       sanitizeBubbleText(options.sessionTitle ?? this.#name, 120) || this.#name;
-    this.#autoLaunch = options.autoLaunch ?? true;
-    this.#pid = validPid(options.pid ?? process.pid);
-    this.#windowPid = validPid(options.windowPid ?? process.ppid);
+    this.#remoteHost =
+      options.remoteHost && isValidRemoteHost(options.remoteHost.trim())
+        ? options.remoteHost.trim()
+        : undefined;
+    const remoteTransport = client.isRemoteUnixTransport();
+    this.#autoLaunch = remoteTransport ? false : (options.autoLaunch ?? true);
+    this.#pid = remoteTransport ? undefined : validPid(options.pid ?? process.pid);
+    this.#windowPid = remoteTransport ? undefined : validPid(options.windowPid ?? process.ppid);
     this.#codexTitles = this.#agent === "codex" ? new CodexTitleIndex(options.codexHome) : undefined;
   }
 
@@ -358,6 +376,7 @@ export class StarLiteMcpHandler {
           persistent: true,
           ...(this.#pid !== undefined ? { pid: this.#pid } : {}),
           ...(this.#windowPid !== undefined ? { windowPid: this.#windowPid } : {}),
+          ...(this.#remoteHost ? { remoteHost: this.#remoteHost } : {}),
           sessionTitle: this.#sessionTitle,
         },
         { autoLaunch, waitMs: 8_000 },

@@ -1,9 +1,11 @@
 import { execFile, spawn } from "node:child_process";
+import { request as httpRequest } from "node:http";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { release } from "node:os";
 import { posix, win32 } from "node:path";
 import {
   HUB_PROTOCOL_VERSION,
+  MAX_HUB_BYTES,
   parseHubControlCommandRequest,
   parseHubEventInput,
   parseHubRuntimeDescriptor,
@@ -29,6 +31,7 @@ export type HubControlCommandInput =
 export interface HubClientOptions {
   readonly prepareExecutable?: () => Promise<string>;
   readonly hubFile?: string;
+  readonly socketPath?: string;
   readonly executable?: string;
   readonly fetch?: typeof fetch;
   readonly spawnDesktop?: (executable: string) => Promise<void>;
@@ -36,14 +39,44 @@ export interface HubClientOptions {
   readonly platform?: NodeJS.Platform;
 }
 
+type HubEndpoint =
+  | { readonly kind: "tcp"; readonly descriptor: HubRuntimeDescriptor }
+  | { readonly kind: "unix"; readonly socketPath: string };
+
 export class StarLiteHubClient {
   readonly #options: HubClientOptions;
   readonly #fetch: typeof fetch;
-  #cached: HubRuntimeDescriptor | undefined;
+  #cached: HubEndpoint | undefined;
 
   constructor(options: HubClientOptions = {}) {
     this.#options = options;
     this.#fetch = options.fetch ?? fetch;
+  }
+
+  resolveHubSocket(): string | undefined {
+    const env = this.#options.env ?? process.env;
+    if (this.#options.socketPath?.trim()) return this.#options.socketPath.trim();
+    if (env.STARLITE_HUB_SOCKET?.trim()) return env.STARLITE_HUB_SOCKET.trim();
+
+    const platform = this.#options.platform ?? process.platform;
+    if (platform === "linux" && !isWslEnvironment(env)) {
+      const xdgCache = env.XDG_CACHE_HOME?.trim();
+      const home = env.HOME?.trim();
+      const cacheRoot =
+        xdgCache && xdgCache.startsWith("/")
+          ? xdgCache
+          : home && home.startsWith("/")
+            ? posix.join(home, ".cache")
+            : undefined;
+      return cacheRoot ? posix.join(cacheRoot, "starlite", "hub.sock") : undefined;
+    }
+    return undefined;
+  }
+
+  isRemoteUnixTransport(): boolean {
+    const env = this.#options.env ?? process.env;
+    if (this.#options.hubFile || env.STARLITE_HUB_FILE?.trim()) return false;
+    return Boolean(this.resolveHubSocket());
   }
 
   async resolveHubFile(): Promise<string | undefined> {
@@ -110,23 +143,70 @@ export class StarLiteHubClient {
   }
 
   async discover(): Promise<HubRuntimeDescriptor | undefined> {
-    if (this.#cached && (await this.checkHealth(this.#cached))) {
+    const endpoint = await this.#discoverEndpoint();
+    return endpoint?.kind === "tcp" ? endpoint.descriptor : undefined;
+  }
+
+  async discoverTransport(): Promise<
+    { readonly kind: "tcp"; readonly port: number } | { readonly kind: "unix"; readonly socketPath: string } | undefined
+  > {
+    const endpoint = await this.#discoverEndpoint();
+    if (!endpoint) return undefined;
+    return endpoint.kind === "tcp"
+      ? { kind: "tcp", port: endpoint.descriptor.port }
+      : { kind: "unix", socketPath: endpoint.socketPath };
+  }
+
+  async #discoverEndpoint(): Promise<HubEndpoint | undefined> {
+    if (this.#cached && (await this.#checkEndpointHealth(this.#cached))) {
       return this.#cached;
     }
     this.#cached = undefined;
+
+    const env = this.#options.env ?? process.env;
+    const explicitSocket =
+      this.#options.socketPath?.trim() || env.STARLITE_HUB_SOCKET?.trim() || undefined;
+    const explicitHubFile =
+      this.#options.hubFile?.trim() || env.STARLITE_HUB_FILE?.trim() || undefined;
+
+    if (explicitSocket && !explicitHubFile) {
+      if (await this.#checkSocketHealth(explicitSocket)) {
+        const endpoint: HubEndpoint = { kind: "unix", socketPath: explicitSocket };
+        this.#cached = endpoint;
+        return endpoint;
+      }
+      return undefined;
+    }
+
     const file = await this.resolveHubFile();
-    if (!file) return undefined;
-    const descriptor = await readHubDescriptor(file);
-    if (!descriptor) return undefined;
-    if (!(await this.checkHealth(descriptor))) return undefined;
-    this.#cached = descriptor;
-    return descriptor;
+    if (file) {
+      const descriptor = await readHubDescriptor(file);
+      if (descriptor && (await this.checkHealth(descriptor))) {
+        const endpoint: HubEndpoint = { kind: "tcp", descriptor };
+        this.#cached = endpoint;
+        return endpoint;
+      }
+    }
+
+    const socketPath = this.resolveHubSocket();
+    if (socketPath && (await this.#checkSocketHealth(socketPath))) {
+      const endpoint: HubEndpoint = { kind: "unix", socketPath };
+      this.#cached = endpoint;
+      return endpoint;
+    }
+    return undefined;
   }
 
   async ensureRunning(options: { autoLaunch?: boolean; waitMs?: number } = {}): Promise<HubRuntimeDescriptor | undefined> {
-    const live = await this.discover();
+    const endpoint = await this.#ensureEndpoint(options);
+    return endpoint?.kind === "tcp" ? endpoint.descriptor : undefined;
+  }
+
+  async #ensureEndpoint(options: { autoLaunch?: boolean; waitMs?: number } = {}): Promise<HubEndpoint | undefined> {
+    const live = await this.#discoverEndpoint();
     if (live) return live;
     if (!options.autoLaunch) return undefined;
+    if (this.isRemoteUnixTransport()) return undefined;
 
     const executable = this.#options.prepareExecutable
       ? await this.#options.prepareExecutable()
@@ -144,7 +224,7 @@ export class StarLiteHubClient {
 
     const deadline = Date.now() + (options.waitMs ?? 8_000);
     while (Date.now() < deadline) {
-      const ready = await this.discover();
+      const ready = await this.#discoverEndpoint();
       if (ready) return ready;
       await sleep(150);
     }
@@ -165,6 +245,17 @@ export class StarLiteHubClient {
     }
   }
 
+  async #checkSocketHealth(socketPath: string): Promise<boolean> {
+    const response = await unixHttpRequest(socketPath, "GET", "/v1/health", undefined, HEALTH_TIMEOUT_MS);
+    return response?.status === 204;
+  }
+
+  async #checkEndpointHealth(endpoint: HubEndpoint): Promise<boolean> {
+    return endpoint.kind === "tcp"
+      ? this.checkHealth(endpoint.descriptor)
+      : this.#checkSocketHealth(endpoint.socketPath);
+  }
+
   async registerSource(
     registration: Omit<HubSourceRegistration, "protocolVersion">,
     options: { autoLaunch?: boolean; waitMs?: number } = {},
@@ -173,24 +264,24 @@ export class StarLiteHubClient {
       protocolVersion: HUB_PROTOCOL_VERSION,
       ...registration,
     });
-    const descriptor = await this.ensureRunning(options);
-    if (!descriptor) return false;
-    return this.#postNoContent(descriptor, "/v1/source/register", payload);
+    const endpoint = await this.#ensureEndpoint(options);
+    if (!endpoint) return false;
+    return this.#postNoContent(endpoint, "/v1/source/register", payload);
   }
 
   async heartbeat(sourceId: string): Promise<boolean> {
-    const descriptor = await this.discover();
-    if (!descriptor) return false;
-    return this.#postNoContent(descriptor, "/v1/source/heartbeat", {
+    const endpoint = await this.#discoverEndpoint();
+    if (!endpoint) return false;
+    return this.#postNoContent(endpoint, "/v1/source/heartbeat", {
       protocolVersion: HUB_PROTOCOL_VERSION,
       sourceId,
     });
   }
 
   async unregisterSource(sourceId: string): Promise<boolean> {
-    const descriptor = await this.discover();
-    if (!descriptor) return false;
-    return this.#postNoContent(descriptor, "/v1/source/unregister", {
+    const endpoint = await this.#discoverEndpoint();
+    if (!endpoint) return false;
+    return this.#postNoContent(endpoint, "/v1/source/unregister", {
       protocolVersion: HUB_PROTOCOL_VERSION,
       sourceId,
     });
@@ -204,16 +295,16 @@ export class StarLiteHubClient {
       protocolVersion: HUB_PROTOCOL_VERSION,
       ...event,
     });
-    const descriptor = await this.ensureRunning(options);
-    if (!descriptor) return false;
-    return this.#postNoContent(descriptor, "/v1/event", payload);
+    const endpoint = await this.#ensureEndpoint(options);
+    if (!endpoint) return false;
+    return this.#postNoContent(endpoint, "/v1/event", payload);
   }
 
   async controlInspect(sourceId: string): Promise<Record<string, unknown> | undefined> {
-    const descriptor = await this.discover();
-    if (!descriptor) return undefined;
+    const endpoint = await this.#discoverEndpoint();
+    if (!endpoint) return undefined;
     return this.#postJson(
-      descriptor,
+      endpoint,
       "/v1/control/inspect",
       { protocolVersion: HUB_PROTOCOL_VERSION, sourceId },
       REQUEST_TIMEOUT_MS,
@@ -227,16 +318,31 @@ export class StarLiteHubClient {
       protocolVersion: HUB_PROTOCOL_VERSION,
       ...request,
     });
-    const descriptor = await this.discover();
-    if (!descriptor) return undefined;
-    return this.#postJson(descriptor, "/v1/control/command", payload, CONTROL_TIMEOUT_MS);
+    const endpoint = await this.#discoverEndpoint();
+    if (!endpoint) return undefined;
+    return this.#postJson(endpoint, "/v1/control/command", payload, CONTROL_TIMEOUT_MS);
   }
 
   async #postNoContent(
-    descriptor: HubRuntimeDescriptor,
+    endpoint: HubEndpoint,
     path: string,
     body: unknown,
   ): Promise<boolean> {
+    if (endpoint.kind === "unix") {
+      const response = await unixHttpRequest(
+        endpoint.socketPath,
+        "POST",
+        path,
+        body,
+        REQUEST_TIMEOUT_MS,
+      );
+      if (!response) {
+        this.#cached = undefined;
+        return false;
+      }
+      return response.status >= 200 && response.status < 300;
+    }
+    const { descriptor } = endpoint;
     try {
       const response = await this.#fetch(`http://127.0.0.1:${descriptor.port}${path}`, {
         method: "POST",
@@ -257,11 +363,23 @@ export class StarLiteHubClient {
   }
 
   async #postJson(
-    descriptor: HubRuntimeDescriptor,
+    endpoint: HubEndpoint,
     path: string,
     body: unknown,
     timeoutMs: number,
   ): Promise<Record<string, unknown> | undefined> {
+    if (endpoint.kind === "unix") {
+      const response = await unixHttpRequest(endpoint.socketPath, "POST", path, body, timeoutMs);
+      if (!response) {
+        this.#cached = undefined;
+        return undefined;
+      }
+      if (response.status < 200 || response.status >= 300) return undefined;
+      return response.body && typeof response.body === "object" && !Array.isArray(response.body)
+        ? (response.body as Record<string, unknown>)
+        : undefined;
+    }
+    const { descriptor } = endpoint;
     try {
       const response = await this.#fetch(`http://127.0.0.1:${descriptor.port}${path}`, {
         method: "POST",
@@ -286,6 +404,73 @@ export class StarLiteHubClient {
       return undefined;
     }
   }
+}
+
+async function unixHttpRequest(
+  socketPath: string,
+  method: "GET" | "POST",
+  path: string,
+  body: unknown,
+  timeoutMs: number,
+): Promise<{ readonly status: number; readonly body?: unknown } | undefined> {
+  const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body), "utf8");
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (value: { readonly status: number; readonly body?: unknown } | undefined) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const req = httpRequest(
+      {
+        socketPath,
+        method,
+        path,
+        timeout: timeoutMs,
+        headers: payload
+          ? {
+              "Content-Type": "application/json",
+              "Content-Length": String(payload.byteLength),
+            }
+          : {},
+      },
+      res => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.byteLength;
+          if (total > MAX_HUB_BYTES) {
+            res.destroy();
+            finish(undefined);
+            return;
+          }
+          chunks.push(buf);
+        });
+        res.once("end", () => {
+          const status = res.statusCode ?? 0;
+          if (chunks.length === 0) {
+            finish({ status });
+            return;
+          }
+          try {
+            const text = Buffer.concat(chunks).toString("utf8").trim();
+            finish({ status, ...(text ? { body: JSON.parse(text) as unknown } : {}) });
+          } catch {
+            finish({ status });
+          }
+        });
+        res.once("error", () => finish(undefined));
+      },
+    );
+    req.once("timeout", () => {
+      req.destroy();
+      finish(undefined);
+    });
+    req.once("error", () => finish(undefined));
+    if (payload) req.write(payload);
+    req.end();
+  });
 }
 
 export async function readHubDescriptor(filePath: string): Promise<HubRuntimeDescriptor | undefined> {

@@ -4,11 +4,16 @@ export interface SnippetOptions {
   readonly cliPath: string;
   readonly nodePath?: string;
   readonly executablePath?: string;
+  readonly remote?: boolean;
 }
 
 export function antigravityMcpConfig(options: SnippetOptions): Record<string, unknown> {
   const args = [options.cliPath, "mcp", "--agent", "antigravity"];
-  if (options.executablePath) args.push("--exe", options.executablePath);
+  if (options.remote) {
+    args.push("--no-launch");
+  } else if (options.executablePath) {
+    args.push("--exe", options.executablePath);
+  }
   return {
     mcpServers: {
       starlite: {
@@ -25,8 +30,12 @@ export function antigravityHooksConfig(options: SnippetOptions): Record<string, 
   const quoteIfNeeded = (value: string) =>
     /\s/u.test(value) ? `"${value.replace(/"/gu, '\\"')}"` : value;
   const nodeBin = options.nodePath && !/\s/u.test(options.nodePath) ? options.nodePath : "node";
-  const exeFlag = options.executablePath ? ` --exe ${quoteIfNeeded(options.executablePath)}` : "";
-  const cmd = `${nodeBin} ${quoteIfNeeded(options.cliPath)} hook --agent antigravity${exeFlag}`;
+  const trailingFlag = options.remote
+    ? " --no-launch"
+    : options.executablePath
+      ? ` --exe ${quoteIfNeeded(options.executablePath)}`
+      : "";
+  const cmd = `${nodeBin} ${quoteIfNeeded(options.cliPath)} hook --agent antigravity${trailingFlag}`;
   // Deliberately omit PreToolUse so StarLite never interferes with Antigravity tool permissions.
   return {
     starlite: {

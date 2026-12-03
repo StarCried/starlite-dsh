@@ -19,3 +19,14 @@ export {
   codexHooksConfig,
 } from "./snippets.js";
 export type { SnippetOptions } from "./snippets.js";
+export { defaultRemoteSocketPath, runRemoteRelayCli, startRemoteRelay } from "./relay.js";
+export type { RemoteRelayOptions, RunningRemoteRelay } from "./relay.js";
+export {
+  STARLITE_CHARACTER_SKILL_MD,
+  STARLITE_PLUGIN_MANIFEST,
+  buildRemoteInstallShellCommand,
+  buildRemoteNodeInstallerSource,
+  buildRemotePluginFiles,
+  runSshInstall,
+} from "./ssh-install.js";
+export type { RemotePluginFiles, SshInstallOptions, SshInstallResult } from "./ssh-install.js";

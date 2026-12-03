@@ -4,6 +4,8 @@ import { detectCompanionHost, prepareWindowsExecutable } from "../../dsh-plugin/
 import { StarLiteHubClient } from "./hub-client.js";
 import { runHookCommand } from "./hook.js";
 import { runMcpStdio } from "./mcp.js";
+import { runRemoteRelayCli } from "./relay.js";
+import { runSshInstall } from "./ssh-install.js";
 import {
   agentSetupPrompt,
   antigravityHooksConfig,
@@ -16,6 +18,31 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const subcommand = args[0];
   const flags = parseFlags(args.slice(1));
+
+  if (subcommand === "relay") {
+    await runRemoteRelayCli(flags.socket ? { socketPath: flags.socket } : {});
+    return;
+  }
+
+  if (subcommand === "ssh-install") {
+    const targetHost = args[1] && !args[1].startsWith("--") ? args[1] : flags.remoteHost;
+    if (!targetHost) {
+      process.stderr.write("Usage: starlite-bridge ssh-install <ssh-host>\n");
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      const result = await runSshInstall(targetHost, {
+        bridgePath: fileURLToPath(import.meta.url),
+      });
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    } catch (error) {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   const host = detectCompanionHost();
   const bundled = host && existsSync(new URL("../assets/windows-x64/manifest.json", import.meta.url));
   const prepareExecutable = bundled && !flags.exe && !process.env.STARLITE_EXE
@@ -24,6 +51,7 @@ async function main(): Promise<void> {
   const client = new StarLiteHubClient({
     ...(prepareExecutable ? { prepareExecutable } : {}),
     ...(flags.hubFile ? { hubFile: flags.hubFile } : {}),
+    ...(flags.socket ? { socketPath: flags.socket } : {}),
     ...(flags.exe ? { executable: flags.exe } : {}),
   });
 
@@ -32,6 +60,7 @@ async function main(): Promise<void> {
       agent: flags.agent ?? "agent",
       ...(flags.name ? { name: flags.name } : {}),
       ...(flags.title ? { sessionTitle: flags.title } : {}),
+      ...(flags.remoteHost ? { remoteHost: flags.remoteHost } : {}),
       autoLaunch: flags.noLaunch !== true,
     });
     return;
@@ -57,6 +86,7 @@ async function main(): Promise<void> {
         ...(flags.activity ? { activity: flags.activity } : {}),
         ...(flags.tool ? { tool: flags.tool } : {}),
         ...(flags.title ? { title: flags.title } : {}),
+        ...(flags.remoteHost ? { remoteHost: flags.remoteHost } : {}),
         ...(flags.noLaunch ? { autoLaunch: false } : {}),
       },
       payload,
@@ -69,10 +99,12 @@ async function main(): Promise<void> {
   if (subcommand === "snippet") {
     const target = args[1];
     const cliPath = fileURLToPath(import.meta.url);
+    const remote = flags.remote === true || client.isRemoteUnixTransport();
     const options = {
       cliPath,
       nodePath: process.execPath,
-      ...(flags.exe ? { executablePath: flags.exe } : {}),
+      ...(remote ? { remote: true } : {}),
+      ...(!remote && flags.exe ? { executablePath: flags.exe } : {}),
     };
     if (target === "antigravity") {
       process.stdout.write(
@@ -86,21 +118,24 @@ async function main(): Promise<void> {
       );
       return;
     }
-    process.stderr.write("Usage: starlite-bridge snippet <antigravity|codex> [--exe <path>]\n");
+    process.stderr.write("Usage: starlite-bridge snippet <antigravity|codex> [--exe <path>] [--remote]\n");
     process.exitCode = 1;
     return;
   }
 
   if (subcommand === "doctor") {
     const hubFile = await client.resolveHubFile();
+    const hubSocket = client.resolveHubSocket();
     const executable = await client.resolveExecutable();
-    const live = await client.discover();
+    const transport = await client.discoverTransport();
     process.stdout.write(
       `${JSON.stringify(
         {
-          hubReachable: Boolean(live),
-          hubPort: live?.port ?? null,
+          hubReachable: Boolean(transport),
+          transport: transport?.kind ?? null,
+          hubPort: transport?.kind === "tcp" ? transport.port : null,
           hubFileResolved: Boolean(hubFile),
+          hubSocketResolved: Boolean(hubSocket),
           desktopExecutableFound: Boolean(executable || prepareExecutable),
         },
         null,
@@ -114,9 +149,11 @@ async function main(): Promise<void> {
     [
       "StarLite universal Agent bridge",
       "Usage:",
-      "  starlite-bridge mcp --agent <slug> [--name <label>] [--title <title>] [--exe <path>] [--no-launch]",
-      "  starlite-bridge hook --agent <slug> [--event <name>] [--state <state>] [--activity <act>] [--tool <name>] [--exe <path>] [--no-launch]",
-      "  starlite-bridge snippet <antigravity|codex> [--exe <path>]",
+      "  starlite-bridge mcp --agent <slug> [--name <label>] [--title <title>] [--remote-host <host>] [--exe <path>] [--no-launch]",
+      "  starlite-bridge hook --agent <slug> [--event <name>] [--state <state>] [--activity <act>] [--tool <name>] [--remote-host <host>] [--exe <path>] [--no-launch]",
+      "  starlite-bridge relay [--socket <path>]",
+      "  starlite-bridge ssh-install <ssh-host>",
+      "  starlite-bridge snippet <antigravity|codex> [--exe <path>] [--remote]",
       "  starlite-bridge doctor",
     ].join("\n") + "\n",
   );
@@ -133,6 +170,9 @@ interface ParsedFlags {
   tool?: string;
   exe?: string;
   hubFile?: string;
+  socket?: string;
+  remoteHost?: string;
+  remote?: boolean;
   noLaunch?: boolean;
 }
 
@@ -142,6 +182,10 @@ function parseFlags(argv: string[]): ParsedFlags {
     const arg = argv[i];
     if (arg === "--no-launch") {
       out.noLaunch = true;
+      continue;
+    }
+    if (arg === "--remote") {
+      out.remote = true;
       continue;
     }
     const next = argv[i + 1];
@@ -172,6 +216,12 @@ function parseFlags(argv: string[]): ParsedFlags {
       i += 1;
     } else if (arg === "--hub-file") {
       out.hubFile = next;
+      i += 1;
+    } else if (arg === "--socket") {
+      out.socket = next;
+      i += 1;
+    } else if (arg === "--remote-host") {
+      out.remoteHost = next;
       i += 1;
     }
   }

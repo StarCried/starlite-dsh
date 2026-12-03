@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { hostname } from "node:os";
 import { basename } from "node:path";
 import {
+  isValidRemoteHost,
   sanitizeBubbleText,
   type HubPetState,
   type PetActivity,
@@ -15,6 +17,7 @@ export interface HookCliFlags {
   readonly activity?: string;
   readonly tool?: string;
   readonly title?: string;
+  readonly remoteHost?: string;
   readonly autoLaunch?: boolean;
   readonly pid?: number;
   readonly ppid?: number;
@@ -126,13 +129,19 @@ export function normalizeHookEvent(
   const name = sanitizeBubbleText(flags.name ?? defaultAgentDisplayName(agent), 60) || agent;
   const payload = asRecord(rawPayload);
 
+  const remoteHost =
+    flags.remoteHost && isValidRemoteHost(flags.remoteHost.trim())
+      ? flags.remoteHost.trim()
+      : undefined;
   const rawSessionKey =
     stringField(payload, "conversationId") ??
     stringField(payload, "session_id") ??
     stringField(payload, "thread-id") ??
     stringField(payload, "thread_id") ??
-    String(flags.ppid ?? process.ppid ?? 1);
-  const sourceId = deterministicSourceId(`starlite-hook:${agent}:${rawSessionKey}`);
+    `${remoteHost ?? (process.platform === "linux" ? hostname() : "")}:${flags.ppid ?? process.ppid ?? 1}`;
+  const sourceId = deterministicSourceId(
+    `starlite-hook:${agent}:${remoteHost ? `${remoteHost}:` : ""}${rawSessionKey}`,
+  );
 
   const sessionTitle = safeProjectTitle(flags.title, payload);
   const rawEvent =
@@ -190,7 +199,12 @@ export async function runHookCommand(
     await client.unregisterSource(normalized.sourceId).catch(() => undefined);
     return normalized;
   }
-  const windowPid = validPid(flags.ppid ?? process.ppid);
+  const remoteTransport = client.isRemoteUnixTransport();
+  const remoteHost =
+    flags.remoteHost && isValidRemoteHost(flags.remoteHost.trim())
+      ? flags.remoteHost.trim()
+      : undefined;
+  const windowPid = remoteTransport ? undefined : validPid(flags.ppid ?? process.ppid);
   await client
     .sendEvent(
       {
@@ -201,10 +215,11 @@ export async function runHookCommand(
         activity: normalized.activity,
         ...(normalized.toolName ? { toolName: normalized.toolName } : {}),
         ...(normalized.sessionTitle ? { sessionTitle: normalized.sessionTitle } : {}),
+        ...(remoteHost ? { remoteHost } : {}),
         persistent: false,
         ...(windowPid !== undefined ? { windowPid } : {}),
       },
-      { autoLaunch: normalized.shouldLaunch, waitMs: 3_000 },
+      { autoLaunch: remoteTransport ? false : normalized.shouldLaunch, waitMs: 3_000 },
     )
     .catch(() => undefined);
   return normalized;

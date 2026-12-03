@@ -62,12 +62,14 @@ export function renderBubble(element:HTMLElement,snapshot:PetSnapshot,privacy:bo
   const text=privacy||mode==="compact"?activityText():content?(content.kind==="notice"||content.kind==="tool"?hostNotice(content.text):content.text):activityText();
   const rawTitle=!privacy?snapshot.session?.title?.trim():undefined;
   const distinctTitle=rawTitle&&rawTitle!==agentName?rawTitle:undefined;
-  const fallbackTitle=!distinctTitle&&!hasBuiltinBrandIcon(agentId)?agentName:undefined;
+  const remoteHost=!privacy?source?.remoteHost?.trim():undefined;
+  const displayTitle=distinctTitle&&remoteHost?`${distinctTitle} · ${remoteHost}`:distinctTitle??(remoteHost?`SSH: ${remoteHost}`:undefined);
+  const fallbackTitle=!displayTitle&&!hasBuiltinBrandIcon(agentId)?agentName:undefined;
   renderPlainBubble(
     element,
     text,
     privacy||mode==="compact"?"notice":snapshot.bubble?.kind??"notice",
-    distinctTitle??fallbackTitle,
+    displayTitle??fallbackTitle,
     {id:agentId,name:agentName},
   );
   element.dataset.bubbleMode=privacy?"compact":mode;

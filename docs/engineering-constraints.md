@@ -30,9 +30,16 @@
   `starlite` and `starlite-dsh`. The GitHub repositories have been renamed to
   `StarCried/starlite` and `StarCried/starlite-dsh` with user approval.
   Pushing source and publishing releases require explicit user approval.
-- Do not add Linux/macOS desktop targets, remote Hosts, voice, chat,
+- Do not add Linux/macOS desktop targets, network-exposed remote Hosts, voice, chat,
   memory, telemetry, or auto-update without an approved
-  scope change.
+  scope change. On-demand Antigravity SSH bridging via the user's local OpenSSH
+  client (`BatchMode=yes`, public-key / `ssh-agent` only, never modifying
+  `~/.ssh/config`) is approved: it only connects to concrete `Host` entries in
+  `~/.ssh/config` matching an open local Antigravity SSH window, tunnels
+  bounded Hub frames over SSH stdio to a user-private (`0700`/`0600`) remote
+  Unix socket without opening TCP ports or exposing the local Hub port/token,
+  forbids `/v1/dsh/connect` from remote relays, ignores remote PIDs, and hides
+  remote hostnames in privacy mode.
 - Model-only alpha hit testing and transparent background passthrough are approved.
   Keep cursor coordinates in memory; do not log or transmit desktop input.
 - Optional environment lighting samples at most eight 12x12 visible patches

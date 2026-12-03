@@ -362,6 +362,41 @@ describe("MultiSourceAggregator & PetAgentBar", () => {
     expect(output.querySelector(".bubble-title [data-agent-icon='antigravity']")).not.toBeNull();
     expect(output.querySelector(".bubble-title")?.getAttribute("data-icon-only")).toBe("true");
     expect(output.querySelector(".bubble-content")?.textContent).toBe("Awaiting confirmation. Check Antigravity.");
+
+    // Remote SSH Antigravity shows project + host when visible, and hides both in privacy mode.
+    setUiLocale("zh-CN");
+    renderBubble(
+      output,
+      {
+        protocolVersion: 1,
+        sequence: 4,
+        emittedAt: 4,
+        state: "working",
+        activity: "editing",
+        session: { ref: SRC_AG, title: "ml-lab" },
+        source: { id: "antigravity", name: "Antigravity", remoteHost: "gpu-1" },
+      },
+      false,
+      "compact",
+    );
+    expect(output.querySelector(".bubble-title")?.textContent).toBe("ml-lab · gpu-1");
+
+    renderBubble(
+      output,
+      {
+        protocolVersion: 1,
+        sequence: 5,
+        emittedAt: 5,
+        state: "working",
+        activity: "editing",
+        session: { ref: SRC_AG, title: "ml-lab" },
+        source: { id: "antigravity", name: "Antigravity", remoteHost: "gpu-1" },
+      },
+      true,
+      "compact",
+    );
+    expect(output.querySelector(".bubble-title")?.getAttribute("data-icon-only")).toBe("true");
+    expect(output.querySelector(".bubble-title")?.textContent).toBe("");
   });
 
   it("merges running desktop Agents so idle Codex and already-open DSH stay visible and preserve unread badges", () => {

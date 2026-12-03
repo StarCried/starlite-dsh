@@ -93,6 +93,21 @@ Antigravity 同时支持 **MCP（主动控制）** 与 **只读生命周期 Hook
    ```
 3. 也可直接使用随仓提供的 Antigravity 插件模板：`packages/agent-bridge/integrations/antigravity-plugin/`（包含 `plugin.json` 与 `skills/starlite-character/SKILL.md`）。
 
+### Antigravity Remote SSH 支持（公钥免密 / `ssh-agent`）
+
+当你在 Windows 上用 Antigravity 通过 SSH 连接 `~/.ssh/config` 中的远程 Linux 服务器时：
+
+1. **一键为目标主机安装远端插件**（仅需对每台服务器执行一次，使用本机公钥免密连接，不修改 `~/.ssh/config`）：
+   ```powershell
+   starlite-bridge ssh-install <host>
+   ```
+   （源码开发时运行 `node packages/agent-bridge/dist/cli.js ssh-install <host>`；也可以在远端 SSH 窗口安装 `dsh-starlite` 后运行 `starlite-bridge snippet antigravity --remote`。）
+2. **全自动按需连接**：之后只要打开该主机的 Antigravity SSH 窗口，本机 StarLite 会自动通过 OpenSSH stdio 建立远端私有 Unix Socket 中继（不开 TCP 端口，不外泄本机 Token）；所有对应 SSH 窗口关闭后自动断开清理。
+3. **本机与多台 SSH 窗口并行**：
+   - 头顶栏仍保持单个 Antigravity 图标聚合所有本机与 SSH 会话，支持工作动效与后台完成红点共存、悬停预览气泡；
+   - 气泡会显示项目名与主机标识（如 `StarCried · gpu-1`，隐私模式下自动全部隐藏）；
+   - 点击图标或双击角色会按主机标识与项目名精准切回对应的本机窗口或指定 SSH 窗口；切换到一个 SSH 窗口时不会误消本机或其他 SSH 主机的后台完成红点。
+
 ---
 
 ## 3. 可选环境变量（隔离测试 / 自定义路径）

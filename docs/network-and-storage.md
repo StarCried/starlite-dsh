@@ -13,6 +13,7 @@ StarLite 不在 npm 安装阶段运行模型下载脚本。npm 包携带 Windows
 | DeepSeek API Key 余额 | 未登录／无账号服务，已配置支持的官方 API Key，用户打开费用卡且缓存过期 | GET `https://api.deepseek.com/user/balance`；仅向该官方端点发送 DSH 中已有的 API Key，不允许重定向。余额缓存 60 秒 |
 | 桌宠状态与答题 | DSH 与桌宠运行期间 | 本机 `127.0.0.1` 随机端口，进程级临时令牌认证；状态、受限文字及用户主动提交的回答留在本机链路 |
 | 通用 Agent 本机 Hub（Codex、Antigravity 等） | 桌宠与外部 Agent 桥接（`starlite-bridge`）运行期间 | 桌宠监听本机 `127.0.0.1` 随机端口并要求进程级 Bearer Token，在运行期间于 `%LOCALAPPDATA%\com.starcried.dsh-inochi2d-pet\hub.json` 写入端口、令牌与 PID，退出时删除。接收工作状态、工具名、项目目录名和可选控制指令。Codex 桥接可从本机会话标题索引读取当前标题，交给本机桌宠显示，不传输提示词、工具参数或完整路径 |
+| Antigravity SSH 远端中继（按需） | 本机打开了对应 `~/.ssh/config` 中精确 `Host` 的 Antigravity SSH 窗口，且远端已显式安装 StarLite 插件 | 桌宠按需调用本机 OpenSSH（`ssh -T -o BatchMode=yes`，仅公钥免密 / `ssh-agent`，不修改 `~/.ssh/config`），通过 SSH stdio 通道在远端用户私有目录 `~/.cache/starlite/`（`0700`）建立 `0600` Unix Socket 中继；不在远端开放 TCP 端口，不向远端传递本机 Hub 端口或主令牌，且禁止远端访问 `/v1/dsh/connect`。对应 SSH 窗口全部关闭后自动断开并清理 |
 | 可选会话控制 | 用户开启且 DSH 或 MCP Agent 会话调用 StarLite 工具时 | 使用认证本机连接，传递模型动作目录、受限展示指令、纯文字气泡和完成回执；不传模型文件、屏幕像素或真实会话 ID |
 
 这些是插件自身的行为，不涵盖 DSH 执行用户任务时产生的模型或工具请求。StarLite 没有遥测或后台检查更新服务。打开项目链接、外部浏览器或 DSH 界面属于用户触发的导航。

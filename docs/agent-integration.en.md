@@ -62,6 +62,21 @@ Antigravity supports both **MCP (active session control)** and **read-only Lifec
 2. Merge the printed `hooks.json` into `~/.gemini/config/hooks.json` (`PreToolUse` is deliberately omitted so StarLite never interferes with tool permission prompts).
 3. You can also inspect the bundled plugin template under `packages/agent-bridge/integrations/antigravity-plugin/`.
 
+### Antigravity Remote SSH (public-key / `ssh-agent`)
+
+When using Antigravity over SSH against Linux hosts listed in your `~/.ssh/config`:
+
+1. **Install the remote StarLite plugin once per host** (uses public-key / `ssh-agent` auth and never edits `~/.ssh/config`):
+   ```powershell
+   starlite-bridge ssh-install <host>
+   ```
+   (From a local source checkout, run `node packages/agent-bridge/dist/cli.js ssh-install <host>`, or inside an SSH window run `starlite-bridge snippet antigravity --remote`.)
+2. **Automatic on-demand relay:** Whenever an Antigravity SSH window matching a concrete `Host` in `~/.ssh/config` is open, StarLite launches an invisible OpenSSH stdio relay backed by a user-private Unix socket (`~/.cache/starlite/hub.sock`, `0700`/`0600`)—no remote TCP ports opened and no local Hub port/token exposed. When all matching SSH windows close, the relay disconnects cleanly.
+3. **Local + multi-SSH coexistence:**
+   - The overhead switcher keeps a single Antigravity icon aggregating local and SSH sessions with working orbit animations, unread red dots, and hover bubble previews;
+   - Bubbles show project and host context (e.g. `StarCried · gpu-1`), automatically hidden in privacy mode;
+   - Focusing and foreground unread clearing are host-scoped, so working in one SSH window never clears unread completion dots from your local window or another SSH host, and clicking/double-clicking jumps to the exact matching window.
+
 ---
 
 ## 3. Optional environment variables (isolated testing / custom paths)

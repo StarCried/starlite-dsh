@@ -258,10 +258,18 @@ export class PetAgentBar {
           : agent.working && agent.unread === "attention"
             ? format("{state} · 待查看", { state: baseState })
             : baseState;
-      const detail =
+      const titlePart =
         !this.#privacy && agent.sessionTitle && agent.sessionTitle !== agent.name
-          ? `${agent.name} · ${agent.sessionTitle} (${stateText})`
-          : `${agent.name} (${stateText})`;
+          ? agent.sessionTitle
+          : undefined;
+      const hostPart = !this.#privacy && agent.remoteHost ? agent.remoteHost : undefined;
+      const contextLabel =
+        titlePart && hostPart
+          ? `${titlePart} · ${hostPart}`
+          : titlePart ?? (hostPart ? `SSH: ${hostPart}` : undefined);
+      const detail = contextLabel
+        ? `${agent.name} · ${contextLabel} (${stateText})`
+        : `${agent.name} (${stateText})`;
       const label = format("切换到 {agent}", { agent: detail });
       if (btn.title !== detail) btn.title = detail;
       if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);

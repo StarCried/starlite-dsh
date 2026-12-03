@@ -1,8 +1,8 @@
-# 让 DSH 会话控制角色
+# 让 Agent 会话控制角色（DSH / Codex / Antigravity）
 
 简体中文 · [English](session-control.en.md)
 
-这是可选功能，默认关闭。它让当前 DSH 会话用角色的动作和气泡回应你，不增加独立聊天服务、人格记忆或语音系统。人格仍由你的 DSH 会话提供。
+这是可选功能，默认关闭。它允许 **DSH**（内置原生工具）以及 **Codex**、**Antigravity**（通过 MCP，含 Remote SSH）的当前会话用角色的动作和气泡回应你，不增加独立聊天服务、人格记忆或语音系统。人格仍由你的 Agent 会话提供。
 
 ## 开始使用
 

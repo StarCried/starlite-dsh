@@ -2,7 +2,7 @@
 
 [简体中文](network-and-storage.md) · English
 
-StarLite does not download example models during npm installation. The npm package includes the Windows program; separately licensed example VRMs are acquired on demand when DSH starts. Downloads are not inference requests and consume no model tokens.
+StarLite does not download example models during npm installation. The npm package includes the Windows program; separately licensed example VRMs are acquired on demand on first startup of DSH or any connected Agent (Codex / Antigravity). Downloads are not inference requests and consume no model tokens.
 
 | Purpose | Trigger | Destination and data |
 | --- | --- | --- |

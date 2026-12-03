@@ -1,14 +1,29 @@
-# StarLite for DSH 安装与使用
+# StarLite 安装与使用指南（DSH / Codex / Antigravity）
 
 简体中文 · [English](user-guide.en.md)
 
-需要 Windows 11 x64、WebView2，以及以下任一种 DSH：官方 Windows 桌面版、Windows 原生 CLI/Web、WSL2 CLI/Web。只安装一个 `dsh-starlite` 插件：桌宠由插件准备和启动，不需要安装器、管理员权限或手动设置 EXE 路径。
+需要 Windows 11 x64、WebView2，并搭配以下任一种（或多种并行）Agent：**DeepSeek Harness (DSH)**（官方 Windows 桌面版、Windows 原生 CLI/Web、WSL2 CLI/Web）、**Codex** 或 **Antigravity**（本机与公钥免密 Remote SSH）。只安装一个 `dsh-starlite` 包：桌宠由插件或桥接按需准备和启动，不需要独立安装器、管理员权限或手动设置 EXE 路径。
 
-安装 `dsh-starlite` 默认使用 `latest`；需要固定版本时，使用 `dsh-starlite@版本号`，版本号见[正式发行](https://github.com/StarCried/starlite-dsh/releases)。[版本变化](../packages/dsh-plugin/CHANGELOG.md) · [兼容性与验收](dsh-compatibility.md) · [升级与排错](upgrade.md)
+安装 `dsh-starlite` 默认使用 `latest`；需要固定版本时，使用 `dsh-starlite@版本号`，版本号见[正式发行](https://github.com/StarCried/starlite-dsh/releases)。[本地 Agent 与 SSH 接入](agent-integration.md) · [版本变化](../packages/dsh-plugin/CHANGELOG.md) · [兼容性与验收](dsh-compatibility.md) · [升级与排错](upgrade.md)
 
 ## 安装
 
-### 官方 Windows 桌面版
+### Codex / Antigravity（含 Remote SSH，可独立使用或与 DSH 并行）
+
+不安装 DSH 也能直接使用。在 PowerShell 全局安装 `dsh-starlite`，按所用 Agent 生成并合并 MCP / Hooks 配置（已有 DSH 插件时可直接复用其中的 `dist/bridge.js`）：
+
+```powershell
+npm install -g dsh-starlite
+starlite-bridge snippet codex
+# 或 Antigravity（本机）：
+starlite-bridge snippet antigravity
+# Antigravity 远端 Linux SSH 主机（公钥免密 / ssh-agent）：
+starlite-bridge ssh-install <host>
+```
+
+重启对应 Agent 后，首次连接会自动准备 Windows 桌宠并按需获取微光；所有已接入 Agent 全部退出后桌宠自动退出，空闲零占用。完整步骤与排错见 [本地 Agent 与 SSH 接入指南](agent-integration.md)。
+
+### DSH：官方 Windows 桌面版
 
 在侧栏打开「插件 → 添加插件」，输入 `dsh-starlite`，点击安装并启用。若提示需要重启，从 DSH 托盘完全退出后重新启动。桌面版自带运行时和包管理器，不要求另外安装 Node.js 或 pnpm。
 
@@ -84,13 +99,14 @@ dsh --profile web
 
 - **拖动／设置**：拖动模型身体；周围透明区域允许点击后面的程序。右键身体打开快捷菜单，可恢复默认位置、调整大小与开关；「更多设置」或托盘打开完整设置。开启全窗口穿透后可用托盘恢复。
 - **找回角色**：托盘「复位模型」将角色移回主屏工作区右下角、恢复默认镜头并显示角色。不会清空模型、大小、姿态调节或暂停设置。右键菜单「恢复默认位置」则放回角色所在屏幕的右下角。
-- **单击**：待机时随机回应并显示官方 DeepSeek 余额与今日 DSH 用量估算；工作时只查费用。等待答题时费用不会覆盖表单。
-- **双击**：打开气泡显示的会话；没有会话时打开 DSH 主界面。官方桌面版在应用内导航，CLI/Web 打开浏览器。断线、目标失效或桌面客户端未就绪时显示不可用，不跳到其他会话或另一个浏览器界面。
-- **气泡**：默认精简模式为标题＋状态；详细模式额外显示经过限制的思考／输出。普通用户问题可以直接单选、多选或输入；工具权限审批继续在 DSH 中处理。
+- **悬停工具条与头顶 Agent 切换器**：靠近模型时，脚下显示缩小／放大、气泡开关与暂时隐藏按钮；头顶居中显示所有在线 Agent（DSH / Codex / Antigravity）官方图标，工作中带星轨流光动效，后台任务完成时带未读红点且二者可共存，鼠标悬停在工作中的图标上可即时预览该 Agent 气泡，点击直达对应窗口（Antigravity 本机与 Remote SSH 会话聚合在同一图标下，气泡显示项目与主机标识）。
+- **单击**：待机时随机回应；已连接 DSH 时同步显示官方 DeepSeek 余额与今日 DSH 用量估算（工作时只查费用，等待答题时费用不会覆盖表单）；仅使用 Codex / Antigravity 时只触发角色回应，不误查 DSH 余额。
+- **双击**：优先打开有未读提醒或最新完成对话的 Agent 窗口（支持 DSH / Codex / Antigravity 多工作区及 SSH 主机精准切窗）；没有完成记录时打开气泡所指会话或 DSH 主界面。DSH 官方桌面版在应用内导航，CLI/Web 打开浏览器。断线、目标失效或桌面客户端未就绪时显示不可用，不跳到其他会话或另一个浏览器界面。
+- **气泡**：默认精简模式为标题＋状态（Remote SSH 额外展示主机名）；详细模式额外显示经过限制的思考／输出。DSH 普通用户问题可以直接单选、多选或输入；工具权限审批始终保留在各自 Agent 原界面中处理。
 - **动作**：只有待机循环。其他状态动作各播放一次再回待机；任务忙碌时不会触发点击或偶发动作。思考和输出共用工作动作，新状态可以打断旧动作。待机时，单击可以打断偶发动作或上一次点击回应，两次有效点击至少间隔 0.5 秒；尚未结束的状态动作仍优先播放，偶发动作不会打断点击回应或状态动作。
-- **隐藏会话内容**：隐藏标题、思考／输出、输入题目和费用，只显示固定状态；需要回答时转到 DSH。原始用户提示、普通 DSH 工具参数／结果、真实会话 ID 和 API Key 都不会转发给桌宠。单独开启[会话控制](session-control.md)后，StarLite 展示工具会传递受限动作、文字及临时布局指令；隐藏会话内容时仍禁止自定义文字。
+- **隐藏会话内容**：隐藏标题、SSH 主机名、思考／输出、输入题目和费用，只显示固定状态；需要回答时转到 DSH。原始用户提示、普通工具参数／结果、真实会话 ID 和 API Key 都不会转发给桌宠。单独开启[会话控制](session-control.md)后，StarLite 展示工具会传递受限动作、文字及临时布局指令；隐藏会话内容时仍禁止自定义文字。
 
-桥接随 Host 销毁或插件停用。正常关闭后，无排队 Host 时桌宠立即退出，有排队 Host 时移交连接。异常断线保留原 Host 的 60 秒重连期；失去心跳时先经过最多 45 秒检测。关闭桌面主窗口不会销毁 Host。暂不支持 macOS/Linux 桌宠或远程 Host。
+DSH 桥接随 Host 销毁或插件停用。正常关闭后，无排队 Host 且无其他活跃 Agent（Codex / Antigravity）时桌宠立即退出，有排队 Host 时移交连接。异常断线保留原 Host 的 60 秒重连期；失去心跳时先经过最多 45 秒检测。关闭桌面主窗口不会销毁 Host。桌宠界面仅运行在 Windows 11 x64（暂不支持 macOS/Linux 本地桌宠或远程 DSH Host）；Antigravity 远端 Linux SSH 主机已通过本机公钥 OpenSSH stdio 中继支持，见[本地 Agent 与 SSH 接入指南](agent-integration.md)。
 
 支持官方限时问题：气泡显示 DSH 剩余的秒数，到时交由 DSH 继续；仍允许补答的问题显示「DSH 已继续处理，仍可补答」，工作状态和动画不因此暂停。新的前台问题优先显示。「转到 DSH 回答」成功打开会话后才交还目标问题；失败保留选择和草稿，可重试或继续回答，不影响其他会话的新题。开启隐私或断线也会释放答题权，旧表单不能重复提交。旧 DSH 没有这些接口时仍可回答原有普通问题。
 

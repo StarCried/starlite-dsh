@@ -1,10 +1,27 @@
-# StarLite for DSH: installation and use
+# StarLite Installation and Use (DSH / Codex / Antigravity)
 
 [简体中文](user-guide.md) · English · [README](../README.en.md)
 
-Requires Windows 11 x64, WebView2, and one supported DSH Host: official Windows Desktop, native Windows CLI/Web, or WSL2 CLI/Web. Installing `dsh-starlite` uses `latest`. To pin a version, choose it from [published releases](https://github.com/StarCried/starlite-dsh/releases) and install `dsh-starlite@VERSION`.
+Requires Windows 11 x64, WebView2, and at least one supported Agent: **DeepSeek Harness (DSH)** (official Windows Desktop, native Windows CLI/Web, or WSL2 CLI/Web), **Codex**, or **Antigravity** (local and public-key Remote SSH)—used standalone or side by side. Installing `dsh-starlite` uses `latest`. To pin a version, choose it from [published releases](https://github.com/StarCried/starlite-dsh/releases) and install `dsh-starlite@VERSION`. See also the [Local Agent & SSH guide](agent-integration.en.md).
 
 ## Install
+
+### Codex / Antigravity (including Remote SSH, standalone or alongside DSH)
+
+You can run StarLite without DSH. Install `dsh-starlite` globally in PowerShell and generate the MCP/Hooks snippet for your Agent (an existing DSH plugin installation can reuse its bundled `dist/bridge.js`):
+
+```powershell
+npm install -g dsh-starlite
+starlite-bridge snippet codex
+# Or Antigravity (local):
+starlite-bridge snippet antigravity
+# Antigravity remote Linux SSH hosts (public-key / ssh-agent):
+starlite-bridge ssh-install <host>
+```
+
+After merging the configuration and restarting your Agent, the first connection prepares the Windows companion and default Weiguang model automatically; StarLite exits automatically when all connected Agents close (`0` idle usage). See the [Local Agent & SSH guide](agent-integration.en.md) for details.
+
+### DSH (Windows Desktop / CLI/Web / WSL2)
 
 For **official Windows Desktop**, open **Plugins → Add plugin**, install `dsh-starlite`, and enable it. Fully exit DSH through its tray if a restart is requested. The desktop app provides its own runtime and package manager.
 
@@ -51,12 +68,13 @@ Use **Display → Environment lighting** in the model's right-click menu or full
 
 - Drag the model's body to move it. Transparent surroundings pass clicks through. Right-click opens quick settings; use More settings or the tray for the library and license controls.
 - To find a lost character, choose **Reset model** from the tray. It restores the camera, reveals the character and moves it to the primary display's bottom-right work area. Models, size, pose adjustments and pause settings are preserved. The context menu's **Restore default position** uses the character's current display instead.
-- A single click while idle plays a mapped gesture and shows official DeepSeek billing. While working it only queries billing. A pending question is never replaced by the billing card.
-- Double-click opens the bubble's session, or the DSH home when there is no session. Desktop navigation stays in the official app. Invalid or unavailable targets show an error instead of opening a different session.
-- Compact bubbles show title and activity. Detailed bubbles also show bounded reasoning/response content. **Show bubbles** off suppresses every bubble while keeping animations active.
-- Ordinary single-choice, multiple-choice, and free-text questions can be answered in the bubble. Tool permission approvals stay in DSH.
+- Hover near the character to reveal compact foot controls (size, bubbles, hide) and the centered overhead Agent switcher showing official icons for every online Agent (DSH / Codex / Antigravity): working Agents display a rotating orbit ring compatible with unread completion dots, hovering a working icon previews its bubble immediately, and clicking focuses the matching window (Antigravity local and Remote SSH sessions share one icon with project and host labels).
+- A single click while idle plays a mapped gesture and, when DSH is connected, shows official DeepSeek billing (while working it only queries billing, and a pending question is never replaced by the billing card). Non-DSH Agents play the idle gesture only.
+- Double-click focuses the Agent window with the newest unread alert or completed turn across DSH, Codex, and Antigravity (disambiguating multiple workspaces and SSH hosts), falling back to the bubble's session or DSH home. Desktop navigation stays in the official app; invalid or unavailable targets show an error instead of opening a different session.
+- Compact bubbles show title (plus SSH host for Remote SSH sessions) and activity. Detailed bubbles also show bounded reasoning/response content. **Show bubbles** off suppresses every bubble while keeping animations active.
+- Ordinary single-choice, multiple-choice, and free-text DSH questions can be answered in the bubble. Tool permission approvals always stay in each Agent's own UI.
 - Only idle loops. Other state motions play once, then return to idle. New states may interrupt; click/ambient gestures are suppressed during work. Thinking and output share Working. While idle, a click can interrupt an ambient gesture or the previous click response, with at least 0.5 seconds between accepted clicks. Unfinished state motions retain priority; ambient gestures cannot interrupt click responses or state motions.
-- **Hide session content** hides titles, reasoning, responses, questions, and billing, leaving fixed statuses. Raw user prompts, ordinary DSH tool arguments/results, real session identifiers, and credentials are never forwarded to the companion. Separately enabling [session control](session-control.en.md) permits bounded animation, text, and temporary layout instructions from StarLite presentation tools; Hide session content still blocks custom text.
+- **Hide session content** hides titles, SSH host names, reasoning, responses, questions, and billing, leaving fixed statuses. Raw user prompts, ordinary tool arguments/results, real session identifiers, and credentials are never forwarded to the companion. Separately enabling [session control](session-control.en.md) permits bounded animation, text, and temporary layout instructions from StarLite presentation tools; Hide session content still blocks custom text.
 
 Timed questions display the Host's remaining time. DSH decides when to continue. Questions that allow late answers remain answerable afterward. **Answer in DSH** hands off only after the exact session opens successfully; failure preserves the current draft. Newer questions, privacy changes, and disconnection revoke stale forms.
 

@@ -1,16 +1,16 @@
-# Let a DSH session control the character
+# Let an Agent session control the character (DSH / Codex / Antigravity)
 
 [简体中文](session-control.md) · English
 
-Session control is optional and off by default. It gives an existing DSH session temporary access to character animations, plain-text bubbles and layout. It adds no chat backend, persona memory or voice service.
+Session control is optional and off by default. It gives an existing **DSH** session (via native tools) or a **Codex** / **Antigravity** session (via MCP, including Remote SSH) temporary access to character animations, plain-text bubbles and layout. It adds no chat backend, persona memory or voice service.
 
 ## Start
 
-Enable **Allow session control** in the character's DSH quick-menu tab or full settings, then tell DSH:
+Enable **Allow session control** in the character's quick-menu tab or full settings, then tell your Agent:
 
 > Use StarLite to interact with me. Inspect the current model's animations, temporarily take control, greet me with a suitable animation and a short bubble, then release control.
 
-The plugin registers native tools and an embedded Skill. No separate MCP server is required. Tools are offered only when enabled; acquiring control additionally requires a ready character. Unsupported DSH tool services do not prevent the ordinary companion from running.
+In DSH, the plugin registers native tools and an embedded Skill so no separate MCP server is required. For **Codex**, **Antigravity**, or other MCP-capable local Agents, see the [Local Agent & SSH Integration Guide](agent-integration.en.md). Tools are offered only when enabled; acquiring control additionally requires a ready character. Unsupported DSH tool services do not prevent the ordinary companion from running.
 
 During control, hovering near the character reveals a robot button in its foot toolbar; click it to release control. The right-click menu also retains the exit action. Session bubbles show only their message, without a session-title header. Automatic state, ambient, click and billing interactions yield to the session; baseline idle, blinking and physics continue. Manual dragging, pausing, hiding or model changes end control. Hidden bubbles and privacy preferences still apply. Questions return to DSH, and permission approvals always stay there.
 

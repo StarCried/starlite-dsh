@@ -1,14 +1,14 @@
 # StarLite for DSH
 
-Optional [session control](https://github.com/StarCried/starlite-dsh/blob/main/docs/session-control.en.md), off by default, lets your DSH session use the current model's animations, plain-text bubbles and temporary layout. User controls retain priority; no separate MCP server is required.
-
 [简体中文](https://github.com/StarCried/starlite-dsh/blob/main/packages/dsh-plugin/README.md) · English
 
-A lightweight VRM companion for DeepSeek Harness. Install one plugin, start DSH, and the Weiguang example is prepared automatically. Bring your own model whenever you like.
+A lightweight VRM desktop companion for **DeepSeek Harness (DSH)**, **Codex**, and **Antigravity** (local and Remote SSH). Install one `dsh-starlite` package and the Windows companion plus Weiguang example are prepared automatically on first use—bring your own VRM whenever you like, with zero idle resource usage when all Agents exit.
 
-[Latest release](https://github.com/StarCried/starlite-dsh/releases/latest). Requires Windows 11 x64 and WebView2. Supports official Windows Desktop, native Windows CLI/Web, and WSL2 DSH.
+[Latest release](https://github.com/StarCried/starlite-dsh/releases/latest). Requires Windows 11 x64 and WebView2. Supports **DSH** (official Windows Desktop, native Windows CLI/Web, and WSL2), **Codex** (MCP + Hooks), and **Antigravity** (MCP + Hooks + public-key Remote SSH), individually or side by side.
 
 ## Install
+
+### DSH (Windows Desktop / CLI/Web / WSL2)
 
 **Windows Desktop:** open **Plugins → Add plugin**, enter `dsh-starlite`, install, and enable. Fully exit through the DSH tray before restarting when requested.
 
@@ -21,33 +21,49 @@ dsh --profile web
 
 Use your actual profile in place of `web`. No separate desktop installer, archive extraction, or EXE-path configuration is required. Existing models and preferences are retained. The program uses system WebView2 rather than bundling a browser.
 
-Using Weiguang means accepting its [separate license](https://github.com/StarCried/starlite-dsh/blob/main/docs/weiguang-license.en.md). Otherwise select **Hide model**. Each model has a View license entry. This version supports VRM only.
+### Codex / Antigravity (standalone or alongside DSH)
 
-For Codex or Antigravity on Windows, run `npm install -g dsh-starlite`, then `starlite-bridge snippet codex` or `starlite-bridge snippet antigravity`. Follow the printed setup prompt. The bridge prepares the companion and selected example at first use. An existing DSH installation can reuse its copy. [Local agent setup](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.en.md)
+You can also use StarLite without DSH. Install `dsh-starlite` globally on Windows and generate the setup snippet (an existing DSH installation can reuse its bundled `dist/bridge.js`):
+
+```powershell
+npm install -g dsh-starlite
+starlite-bridge snippet codex
+# Or Antigravity (local):
+starlite-bridge snippet antigravity
+# Antigravity remote Linux SSH hosts (public-key / ssh-agent):
+starlite-bridge ssh-install <host>
+```
+
+Follow the printed setup prompt and restart your Agent. The bridge prepares the companion and selected example on first use. [Local Agent & SSH setup](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.en.md)
+
+Using Weiguang means accepting its [separate license](https://github.com/StarCried/starlite-dsh/blob/main/docs/weiguang-license.en.md). Otherwise select **Hide model**. Each model has a View license entry. This version supports VRM only.
 
 ## Ask an Agent
 
 ```text
-Read https://github.com/StarCried/starlite-dsh/blob/main/docs/user-guide.en.md
-and install the published dsh-starlite into my existing DeepSeek Harness.
-Identify my Desktop, native CLI/Web, or WSL2 installation and actual profile first.
-Keep my models and preferences. Do not upgrade DSH or start a second Host.
-Verify locally without paid model API calls, then explain startup and settings.
+Read the matching guide below and install the published dsh-starlite for the Agent I am using:
+- For DeepSeek Harness (DSH): https://github.com/StarCried/starlite-dsh/blob/main/docs/user-guide.en.md
+  Identify my Desktop, native CLI/Web, or WSL2 installation and actual profile first; do not upgrade DSH or start a second Host.
+- For Codex or Antigravity (including Remote SSH): https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.en.md
+  Use starlite-bridge snippet / ssh-install to generate and merge the MCP and Hooks configuration.
+Keep my models and preferences, verify locally without paid model API calls, then explain startup and settings.
 ```
 
-To learn first, ask the Agent to explain that guide without installing or changing anything.
+To learn first, ask the Agent to explain those guides without installing or changing anything.
 
 ## Use and customize
 
-Click the body for an idle gesture and billing; double-click opens the Agent window with the newest unread alert or completed turn (or the current session / DSH). Drag the body to move it; transparent areas pass clicks through. Right-click opens size, frame-rate, tracking, bubble, and position controls. Questions can be answered directly in bubbles; tool permission approvals remain in DSH.
+Click the body for an idle gesture and, when DSH is connected, DeepSeek billing (non-DSH Agents play the idle gesture only); double-click opens the Agent window with the newest unread alert or completed turn across DSH, Codex, and Antigravity (including SSH hosts), falling back to the current session or DSH. Drag the body to move it; transparent areas pass clicks through. Right-click opens size, frame-rate, tracking, bubble, and position controls. Ordinary DSH questions can be answered directly in bubbles; tool permission approvals always remain in each Agent's own UI.
 
 Hover near the character to show smaller, larger, bubbles, and hide controls below its feet, plus centered official icons for running Agents overhead (working Agents show a rotating orbit ring compatible with unread completion dots; hovering a working icon previews its bubble, and clicking focuses the matching window). Size changes by 10 percentage points without reloading the model or moving the toolbar. Controls remain available while paused; restore a hidden character from the tray. A body press becomes a drag only after moving more than six CSS pixels.
+
+Optional [session control](https://github.com/StarCried/starlite-dsh/blob/main/docs/session-control.en.md), off by default, lets **DSH** (native tools) as well as **Codex** and **Antigravity** (via MCP) temporarily use the current model's animations, plain-text bubbles, and layout. User controls retain priority; DSH requires no separate MCP server.
 
 Import a standard humanoid `.vrm` through **Add VRM model**. The Import guide explains bones, blink, and lookAt requirements. Changes save automatically. User models and source files are preserved when upgrading; removing a library model does not delete its source.
 
 Release 0.1.0 includes English controls, three optional bundled gestures and the separately licensed BlueFish example. The UI follows Windows display language; user content and model-authored names are preserved.
 
-[Full installation and usage guide](https://github.com/StarCried/starlite-dsh/blob/main/docs/user-guide.en.md) · [Models and motions](https://github.com/StarCried/starlite-dsh/blob/main/docs/model-import.en.md) · [Upgrade and troubleshoot](https://github.com/StarCried/starlite-dsh/blob/main/docs/upgrade.en.md)
+[Local Agent & SSH guide](https://github.com/StarCried/starlite-dsh/blob/main/docs/agent-integration.en.md) · [Full installation and usage guide](https://github.com/StarCried/starlite-dsh/blob/main/docs/user-guide.en.md) · [Models and motions](https://github.com/StarCried/starlite-dsh/blob/main/docs/model-import.en.md) · [Upgrade and troubleshoot](https://github.com/StarCried/starlite-dsh/blob/main/docs/upgrade.en.md)
 
 ## Downloads and privacy
 

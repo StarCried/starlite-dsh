@@ -1,7 +1,7 @@
 {
   "name": "dsh-starlite",
   "version": "0.4.0",
-  "description": "StarLite for DSH: a lightweight Windows companion managed by one DSH plugin",
+  "description": "StarLite: a lightweight Windows VRM companion for DeepSeek Harness (DSH), Codex, and Antigravity",
   "type": "module",
   "license": "BSD-2-Clause",
   "author": "StarCried",
@@ -56,6 +56,9 @@
   "keywords": [
     "deepseek-harness",
     "dsh-plugin",
+    "codex",
+    "antigravity",
+    "mcp",
     "starlite",
     "vrm",
     "desktop-pet"

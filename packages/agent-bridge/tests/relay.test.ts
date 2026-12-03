@@ -22,11 +22,22 @@ import {
   STARLITE_PLUGIN_MANIFEST,
 } from "../src/index.js";
 
-function tempSocketPath(): string {
+async function createTempSocketTarget(): Promise<{
+  socketPath: string;
+  cleanup: () => Promise<void>;
+}> {
   const id = randomUUID().slice(0, 12);
-  return process.platform === "win32"
-    ? `\\\\.\\pipe\\starlite-relay-test-${id}`
-    : join(tmpdir(), `starlite-relay-test-${id}.sock`);
+  if (process.platform === "win32") {
+    return {
+      socketPath: `\\\\.\\pipe\\starlite-relay-test-${id}`,
+      cleanup: async () => undefined,
+    };
+  }
+  const dir = await mkdtemp(join(tmpdir(), "starlite-relay-test-"));
+  return {
+    socketPath: join(dir, "hub.sock"),
+    cleanup: () => rm(dir, { recursive: true, force: true }),
+  };
 }
 
 function rawSocketRequest(
@@ -91,7 +102,7 @@ describe("remote Unix socket relay & SSH installer", () => {
   });
 
   it("tunnels hooks and MCP control requests over stdio NDJSON while blocking /v1/dsh/connect and oversized bodies", async () => {
-    const socketPath = tempSocketPath();
+    const { socketPath, cleanup } = await createTempSocketTarget();
     const toRelay = new PassThrough();
     const fromRelay = new PassThrough();
     const receivedFrames: Array<Record<string, unknown>> = [];
@@ -192,6 +203,7 @@ describe("remote Unix socket relay & SSH installer", () => {
     } finally {
       rl.close();
       await relay.close();
+      await cleanup();
     }
   });
 

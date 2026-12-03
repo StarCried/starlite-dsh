@@ -78,7 +78,9 @@ export async function startRemoteRelay(
 
   if (isPosixSocket) {
     await mkdir(cacheDir, { recursive: true, mode: 0o700 });
-    await chmod(cacheDir, 0o700);
+    await chmod(cacheDir, 0o700).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPERM") throw error;
+    });
   }
 
   let nextId = 1;

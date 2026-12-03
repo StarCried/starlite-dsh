@@ -11,6 +11,8 @@ import { CodexTitleIndex } from "./codex-titles.js";
 import { codexActivityEvents, defaultAgentDisplayName, normalizeHookEvent } from "./hook.js";
 import type { StarLiteHubClient } from "./hub-client.js";
 
+declare const __STARLITE_BRIDGE_VERSION__: string | undefined;
+
 function resolveServerVersion(): string {
   try {
     const pkg = createRequire(import.meta.url)("../package.json") as { version?: unknown };
@@ -18,7 +20,10 @@ function resolveServerVersion(): string {
   } catch {
     // Standalone remote bridge.mjs runs outside the workspace/package directory.
   }
-  return "0.3.0";
+  if (typeof __STARLITE_BRIDGE_VERSION__ === "string" && __STARLITE_BRIDGE_VERSION__.trim()) {
+    return __STARLITE_BRIDGE_VERSION__.trim();
+  }
+  return "0.0.0";
 }
 
 const SERVER_VERSION: string = resolveServerVersion();

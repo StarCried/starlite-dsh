@@ -491,7 +491,8 @@ impl HubServer {
                 persistent: source.persistent,
                 session_title: source.session_title.clone(),
                 remote_host: source.remote_host.clone(),
-                can_focus: source.remote_host.is_some() || source.window_pid.or(source.pid).is_some(),
+                can_focus: source.remote_host.is_some()
+                    || source.window_pid.or(source.pid).is_some(),
             })
             .collect()
     }
@@ -2348,7 +2349,13 @@ fn is_generic_agent_title(title_lower: &str, agent: &str) -> bool {
     title_lower == agent
         || matches!(
             title_lower,
-            "antigravity" | "codex" | "dsh" | "deepseek harness" | "claude code" | "opencode" | "workbuddy"
+            "antigravity"
+                | "codex"
+                | "dsh"
+                | "deepseek harness"
+                | "claude code"
+                | "opencode"
+                | "workbuddy"
         )
 }
 
@@ -2462,10 +2469,7 @@ pub(crate) fn list_open_antigravity_ssh_hosts() -> Vec<String> {
         hosts: Vec::new(),
     };
     unsafe {
-        EnumWindows(
-            Some(enum_proc),
-            &mut collector as *mut Collector as LPARAM,
-        );
+        EnumWindows(Some(enum_proc), &mut collector as *mut Collector as LPARAM);
     }
     collector.hosts
 }
@@ -2723,10 +2727,7 @@ fn focus_agent_window(
     }
 
     unsafe {
-        EnumWindows(
-            Some(enum_proc),
-            &mut buckets as *mut EnumBucket as LPARAM,
-        );
+        EnumWindows(Some(enum_proc), &mut buckets as *mut EnumBucket as LPARAM);
     }
 
     let collect_pool = |windows: &[(u32, HWND, String)]| -> Vec<(u32, HWND, String)> {
@@ -3967,7 +3968,9 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .any(|(name, payload)| name == "hub-source-removed" && payload["sourceId"] == source_id));
+            .any(
+                |(name, payload)| name == "hub-source-removed" && payload["sourceId"] == source_id
+            ));
 
         server.stop();
     }

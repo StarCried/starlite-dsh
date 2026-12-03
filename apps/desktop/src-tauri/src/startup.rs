@@ -121,7 +121,10 @@ pub fn is_connection_launch<S: AsRef<OsStr>>(arguments: impl IntoIterator<Item =
     if arguments.next().is_some() {
         return false;
     }
-    argument.as_ref().to_str().is_some_and(is_valid_connection_url)
+    argument
+        .as_ref()
+        .to_str()
+        .is_some_and(is_valid_connection_url)
 }
 
 /// Agent bridges pass `--agent-launch` when spawning the companion on demand so

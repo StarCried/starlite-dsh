@@ -53,23 +53,36 @@ struct HostBackoff {
     failures: u32,
 }
 
+struct RelayOutcome {
+    key: String,
+    exit_code: Option<i32>,
+    was_ready: bool,
+}
+
+type OutcomeQueue = Arc<Mutex<Vec<RelayOutcome>>>;
+
 #[derive(Default)]
 pub(crate) struct SshRelayManager {
     relays: HashMap<String, ActiveRelay>,
     backoffs: HashMap<String, HostBackoff>,
-    completed_outcomes: Arc<Mutex<Vec<(String, Option<i32>, bool)>>>,
+    completed_outcomes: OutcomeQueue,
 }
 
 impl SshRelayManager {
     pub(crate) fn reconcile(&mut self, server: &Arc<HubServer>) {
         // Process any exited relay threads first.
-        let outcomes: Vec<(String, Option<i32>, bool)> = self
+        let outcomes: Vec<RelayOutcome> = self
             .completed_outcomes
             .lock()
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default();
         let now = Instant::now();
-        for (key, exit_code, was_ready) in outcomes {
+        for RelayOutcome {
+            key,
+            exit_code,
+            was_ready,
+        } in outcomes
+        {
             if let Some(active) = self.relays.get(&key) {
                 if active.finished.load(Ordering::Acquire) {
                     let host = active.host.clone();
@@ -150,7 +163,11 @@ impl SshRelayManager {
                     continue;
                 }
             }
-            if let Some(relay) = spawn_ssh_relay(&host, Arc::clone(server), Arc::clone(&self.completed_outcomes)) {
+            if let Some(relay) = spawn_ssh_relay(
+                &host,
+                Arc::clone(server),
+                Arc::clone(&self.completed_outcomes),
+            ) {
                 self.relays.insert(key, relay);
             } else {
                 self.backoffs.insert(
@@ -192,7 +209,7 @@ fn stop_active_relay(relay: &ActiveRelay) {
 fn spawn_ssh_relay(
     host: &str,
     server: Arc<HubServer>,
-    outcomes: Arc<Mutex<Vec<(String, Option<i32>, bool)>>>,
+    outcomes: OutcomeQueue,
 ) -> Option<ActiveRelay> {
     if !is_valid_remote_host(host) {
         return None;
@@ -241,7 +258,10 @@ fn spawn_ssh_relay(
     let thread_stdin = Arc::clone(&stdin_arc);
 
     let spawn_res = thread::Builder::new()
-        .name(format!("starlite-ssh-{}", key.chars().take(20).collect::<String>()))
+        .name(format!(
+            "starlite-ssh-{}",
+            key.chars().take(20).collect::<String>()
+        ))
         .spawn(move || {
             let was_ready = pump_relay_stream(
                 stdout,
@@ -264,7 +284,11 @@ fn spawn_ssh_relay(
             thread_finished.store(true, Ordering::Release);
             if !thread_stop.load(Ordering::Acquire) {
                 if let Ok(mut queue) = outcomes.lock() {
-                    queue.push((key, exit_code, was_ready));
+                    queue.push(RelayOutcome {
+                        key,
+                        exit_code,
+                        was_ready,
+                    });
                 }
             }
         });
@@ -289,7 +313,10 @@ fn spawn_ssh_relay(
     })
 }
 
-fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::Result<Option<String>> {
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
     let mut buf = Vec::new();
     let mut overflow = false;
     loop {
@@ -441,7 +468,10 @@ pub(crate) fn resolve_target_ssh_hosts(
             .iter()
             .find(|cfg| cfg.eq_ignore_ascii_case(open))
         {
-            if !targets.iter().any(|t: &String| t.eq_ignore_ascii_case(canonical)) {
+            if !targets
+                .iter()
+                .any(|t: &String| t.eq_ignore_ascii_case(canonical))
+            {
                 targets.push(canonical.clone());
                 if targets.len() >= MAX_CONCURRENT_SSH_HOSTS {
                     break;
@@ -523,7 +553,9 @@ pub(crate) fn parse_ssh_config_str(content: &str) -> (Vec<String>, Vec<String>) 
                     continue;
                 }
                 if is_valid_remote_host(&token)
-                    && !hosts.iter().any(|h: &String| h.eq_ignore_ascii_case(&token))
+                    && !hosts
+                        .iter()
+                        .any(|h: &String| h.eq_ignore_ascii_case(&token))
                 {
                     hosts.push(token);
                 }
@@ -781,9 +813,18 @@ Host A100-Node
             .collect();
 
         assert_eq!(responses.len(), 3);
-        assert_eq!(responses[0], json!({ "type": "res", "id": 1, "status": 204 }));
-        assert_eq!(responses[1], json!({ "type": "res", "id": 2, "status": 204 }));
-        assert_eq!(responses[2], json!({ "type": "res", "id": 3, "status": 403 }));
+        assert_eq!(
+            responses[0],
+            json!({ "type": "res", "id": 1, "status": 204 })
+        );
+        assert_eq!(
+            responses[1],
+            json!({ "type": "res", "id": 2, "status": 204 })
+        );
+        assert_eq!(
+            responses[2],
+            json!({ "type": "res", "id": 3, "status": 403 })
+        );
 
         let sources = server.active_sources();
         assert_eq!(sources.len(), 1);

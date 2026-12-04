@@ -36,11 +36,39 @@ export function detectCompanionHost(
   return platform === "linux" && inWsl ? "wsl" : undefined;
 }
 
+const ALLOWED_COMPANION_ENV_NAMES = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "SYSTEMROOT",
+  "WINDIR",
+  "TEMP",
+  "TMP",
+  "LOCALAPPDATA",
+  "APPDATA",
+  "USERPROFILE",
+  "PROGRAMDATA",
+  "ALLUSERSPROFILE",
+  "SYSTEMDRIVE",
+  "COMSPEC",
+  "USERNAME",
+  "USERDOMAIN",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "SSH_AUTH_SOCK",
+  "SSH_AGENT_PID",
+  "WSL_INTEROP",
+  "WSL_DISTRO_NAME",
+]);
+
 /** Child processes need OS launch variables, never provider or Electron/Node options. */
 export function companionEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
-  for (const name of ["PATH", "Path", "HOME", "LANG", "LC_ALL", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "WSL_INTEROP", "WSL_DISTRO_NAME"]) {
-    if (source[name] !== undefined) result[name] = source[name];
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined && ALLOWED_COMPANION_ENV_NAMES.has(name.toUpperCase())) {
+      result[name] = value;
+    }
   }
   return result;
 }

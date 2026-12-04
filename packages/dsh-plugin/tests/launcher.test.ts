@@ -56,8 +56,34 @@ describe("Windows launcher contract", () => {
   });
 
   it("passes only OS variables, not credentials or Node/Electron bootstrap flags", () => {
-    expect(companionEnvironment({SystemRoot:"C:\\Windows",PATH:"safe",WSL_INTEROP:"interop",DEEPSEEK_API_KEY:"secret",NODE_OPTIONS:"unsafe",ELECTRON_RUN_AS_NODE:"1",WSLENV:"DEEPSEEK_API_KEY/u"}))
-      .toEqual({SystemRoot:"C:\\Windows",PATH:"safe",WSL_INTEROP:"interop"});
+    expect(companionEnvironment({
+      SystemRoot:"C:\\Windows",
+      PATH:"safe",
+      ProgramData:"C:\\ProgramData",
+      SystemDrive:"C:",
+      ComSpec:"C:\\Windows\\system32\\cmd.exe",
+      USERNAME:"PC",
+      HOMEDRIVE:"C:",
+      HOMEPATH:"\\Users\\PC",
+      SSH_AUTH_SOCK:"\\\\.\\pipe\\openssh-ssh-agent",
+      WSL_INTEROP:"interop",
+      DEEPSEEK_API_KEY:"secret",
+      NODE_OPTIONS:"unsafe",
+      ELECTRON_RUN_AS_NODE:"1",
+      WSLENV:"DEEPSEEK_API_KEY/u",
+    }))
+      .toEqual({
+        SystemRoot:"C:\\Windows",
+        PATH:"safe",
+        ProgramData:"C:\\ProgramData",
+        SystemDrive:"C:",
+        ComSpec:"C:\\Windows\\system32\\cmd.exe",
+        USERNAME:"PC",
+        HOMEDRIVE:"C:",
+        HOMEPATH:"\\Users\\PC",
+        SSH_AUTH_SOCK:"\\\\.\\pipe\\openssh-ssh-agent",
+        WSL_INTEROP:"interop",
+      });
   });
 
   it("accepts an explicit local developer build", () => {

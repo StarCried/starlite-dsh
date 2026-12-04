@@ -325,10 +325,28 @@ describe("agent-bridge MCP stdio and lazy launch", () => {
       OPENAI_API_KEY: "sk-secret",
       DEEPSEEK_API_KEY: "sk-secret-2",
       LOCALAPPDATA: "C:\\Users\\PC\\AppData\\Local",
+      ProgramData: "C:\\ProgramData",
+      SystemDrive: "C:",
+      ComSpec: "C:\\Windows\\system32\\cmd.exe",
+      USERNAME: "PC",
+      HOMEDRIVE: "C:",
+      HOMEPATH: "\\Users\\PC",
+      SSH_AUTH_SOCK: "\\\\.\\pipe\\openssh-ssh-agent",
+      windir: "C:\\Windows",
+      NODE_OPTIONS: "--require evil.js",
     });
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(env.DEEPSEEK_API_KEY).toBeUndefined();
+    expect(env.NODE_OPTIONS).toBeUndefined();
     expect(env.LOCALAPPDATA).toBe("C:\\Users\\PC\\AppData\\Local");
+    expect(env.ProgramData).toBe("C:\\ProgramData");
+    expect(env.SystemDrive).toBe("C:");
+    expect(env.ComSpec).toBe("C:\\Windows\\system32\\cmd.exe");
+    expect(env.USERNAME).toBe("PC");
+    expect(env.HOMEDRIVE).toBe("C:");
+    expect(env.HOMEPATH).toBe("\\Users\\PC");
+    expect(env.SSH_AUTH_SOCK).toBe("\\\\.\\pipe\\openssh-ssh-agent");
+    expect(env.windir).toBe("C:\\Windows");
 
     const client = new StarLiteHubClient({ hubFile: "Z:\\nonexistent\\hub.json" });
     const input = new PassThrough();

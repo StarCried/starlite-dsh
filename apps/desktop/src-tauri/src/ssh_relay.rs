@@ -239,6 +239,9 @@ fn spawn_ssh_relay(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
+        for (key, value) in compute_windows_ssh_env_fallbacks(|k| std::env::var(k).ok()) {
+            cmd.env(key, value);
+        }
     }
 
     let mut child = cmd.spawn().ok()?;
@@ -311,6 +314,75 @@ fn spawn_ssh_relay(
         finished,
         missing_since: None,
     })
+}
+
+#[cfg(any(windows, test))]
+fn compute_windows_ssh_env_fallbacks<F>(get_env: F) -> Vec<(&'static str, String)>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let non_empty = |key: &str| {
+        get_env(key).and_then(|v| {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        })
+    };
+
+    let drive_prefix = |path: &str| -> Option<String> {
+        let bytes = path.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            Some(format!("{}:", (bytes[0] as char).to_ascii_uppercase()))
+        } else {
+            None
+        }
+    };
+
+    let mut additions = Vec::new();
+    let system_root = non_empty("SystemRoot").or_else(|| non_empty("WINDIR"));
+    let user_profile = non_empty("USERPROFILE");
+    let existing_system_drive = non_empty("SystemDrive");
+    let derived_system_drive = existing_system_drive
+        .clone()
+        .or_else(|| system_root.as_deref().and_then(drive_prefix))
+        .or_else(|| user_profile.as_deref().and_then(drive_prefix))
+        .unwrap_or_else(|| "C:".to_owned());
+
+    if existing_system_drive.is_none() {
+        additions.push(("SystemDrive", derived_system_drive.clone()));
+    }
+
+    if non_empty("ProgramData").is_none() {
+        let program_data = non_empty("ALLUSERSPROFILE")
+            .unwrap_or_else(|| format!("{derived_system_drive}\\ProgramData"));
+        additions.push(("ProgramData", program_data));
+    }
+
+    if non_empty("ComSpec").is_none() {
+        if let Some(root) = system_root.as_deref() {
+            let trimmed = root.trim_end_matches(['\\', '/']);
+            additions.push(("ComSpec", format!("{trimmed}\\system32\\cmd.exe")));
+        }
+    }
+
+    if let Some(profile) = user_profile.as_deref() {
+        if let Some(drive) = drive_prefix(profile) {
+            if non_empty("HOMEDRIVE").is_none() {
+                additions.push(("HOMEDRIVE", drive));
+            }
+            if non_empty("HOMEPATH").is_none() {
+                let rest = &profile[2..];
+                if !rest.is_empty() {
+                    additions.push(("HOMEPATH", rest.to_owned()));
+                }
+            }
+        }
+    }
+
+    additions
 }
 
 fn read_bounded_line<R: BufRead>(
@@ -832,5 +904,42 @@ Host A100-Node
         assert_eq!(sources[0].session_title.as_deref(), Some("gpu-proj"));
 
         server.stop();
+    }
+
+    #[test]
+    fn computes_windows_ssh_env_fallbacks_when_parent_env_is_stripped() {
+        let env: HashMap<&str, &str> = [
+            ("SystemRoot", "D:\\Windows"),
+            ("USERPROFILE", "D:\\Users\\Alice"),
+        ]
+        .into_iter()
+        .collect();
+
+        let additions = compute_windows_ssh_env_fallbacks(|k| env.get(k).map(|v| (*v).to_owned()));
+        assert_eq!(
+            additions,
+            vec![
+                ("SystemDrive", "D:".to_owned()),
+                ("ProgramData", "D:\\ProgramData".to_owned()),
+                ("ComSpec", "D:\\Windows\\system32\\cmd.exe".to_owned()),
+                ("HOMEDRIVE", "D:".to_owned()),
+                ("HOMEPATH", "\\Users\\Alice".to_owned()),
+            ]
+        );
+
+        let complete: HashMap<&str, &str> = [
+            ("SystemDrive", "C:"),
+            ("ProgramData", "C:\\ProgramData"),
+            ("ComSpec", "C:\\Windows\\system32\\cmd.exe"),
+            ("USERPROFILE", "C:\\Users\\Bob"),
+            ("HOMEDRIVE", "C:"),
+            ("HOMEPATH", "\\Users\\Bob"),
+        ]
+        .into_iter()
+        .collect();
+        assert!(
+            compute_windows_ssh_env_fallbacks(|k| complete.get(k).map(|v| (*v).to_owned()))
+                .is_empty()
+        );
     }
 }

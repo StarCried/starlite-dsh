@@ -1,5 +1,15 @@
 # 版本变化
 
+## 0.4.1
+
+### Patch Changes
+
+- Fix Antigravity Remote SSH relay failures on Windows when StarLite is auto-launched by `starlite-bridge` or the DSH plugin:
+  
+  - **Preserve Windows OpenSSH launch environment**: Update `sanitizedLaunchEnv()` (`packages/agent-bridge`) and `companionEnvironment()` (`packages/dsh-plugin`) to use case-insensitive allowlist matching that preserves `ProgramData`, `ALLUSERSPROFILE`, `SystemDrive`, `ComSpec`, `USERNAME`, `USERDOMAIN`, `HOMEDRIVE`, `HOMEPATH`, `SSH_AUTH_SOCK`, and `SSH_AGENT_PID` (preventing Windows built-in OpenSSH `ssh.exe` from silently exiting with code `255` when `ProgramData` is missing, while continuing to strip secrets and Electron/Node flags).
+  - **Desktop relay fallback**: Add Windows environment fallbacks in `ssh_relay.rs` (`ProgramData`, `SystemDrive`, `ComSpec`, `HOMEDRIVE`, `HOMEPATH`) when spawning `ssh`, ensuring remote SSH relays still succeed even if the companion is launched from a stripped parent environment.
+  - **Documentation & npm package metadata**: Refresh bilingual READMEs, guides, FAQ (including Windows reduced-motion / remote-desktop animation pause), and npm package metadata to cover DSH, Codex, and Antigravity (local and Remote SSH).
+
 ## 0.4.0
 
 ### Minor Changes

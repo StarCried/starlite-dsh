@@ -1,6 +1,6 @@
 {
   "name": "dsh-starlite",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "StarLite: a lightweight Windows VRM companion for DeepSeek Harness (DSH), Codex, and Antigravity",
   "type": "module",
   "license": "BSD-2-Clause",

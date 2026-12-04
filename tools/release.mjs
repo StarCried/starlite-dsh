@@ -108,11 +108,33 @@ async function prepare() {
 }
 
 async function checkTag(manifest) {
-  const response = await anonymous(`https://api.github.com/repos/${REPOSITORY}/git/ref/tags/${manifest.tag}`);
-  if (!response) return;
-  let reference = await response.json();
-  if (reference.object.type === "tag") reference = await (await anonymous(reference.object.url)).json();
-  if (reference.object.type !== "commit" || reference.object.sha !== manifest.sourceRevision) throw Error("Existing release tag targets different source");
+  // Anonymous git ls-remote verifies public tag targets without hitting shared-runner api.github.com rate limits.
+  const output = run("git", ["-c", "credential.helper=", "ls-remote", "--tags", `https://github.com/${REPOSITORY}.git`, `refs/tags/${manifest.tag}`, `refs/tags/${manifest.tag}^{}`], root, {...process.env, GIT_TERMINAL_PROMPT: "0"}, true);
+  if (!output) return;
+  const refs = new Map(output.split(/\r?\n/u).filter(Boolean).map(line => { const [sha, ref] = line.split(/\s+/u); return [ref, sha]; }));
+  const target = refs.get(`refs/tags/${manifest.tag}^{}`) ?? refs.get(`refs/tags/${manifest.tag}`);
+  if (target !== manifest.sourceRevision) throw Error("Existing release tag targets different source");
+}
+
+async function readPublicPin(revision) {
+  try {
+    const raw = await anonymous(`https://raw.githubusercontent.com/${REPOSITORY}/${revision}/release/starlite.rev`);
+    if (raw) return (await raw.text()).trim();
+    return undefined;
+  } catch {
+    const response = await anonymous(`https://api.github.com/repos/${REPOSITORY}/contents/release/starlite.rev?ref=${revision}`);
+    if (!response) return undefined;
+    const pinned = await response.json();
+    return Buffer.from(pinned.content, "base64").toString("utf8").trim();
+  }
+}
+
+async function publicRuntimeCommitExists(revision) {
+  try {
+    return Boolean(await anonymous(`https://github.com/StarCried/starlite/commit/${revision}`));
+  } catch {
+    return Boolean(await anonymous(`https://api.github.com/repos/StarCried/starlite/git/commits/${revision}`));
+  }
 }
 
 async function githubRelease(manifest, authenticated = false) {
@@ -124,16 +146,39 @@ async function githubRelease(manifest, authenticated = false) {
       release = JSON.parse(run("gh", ["api", `repos/${REPOSITORY}/releases/${databaseId}`], root, process.env, true));
     } catch (error) { if (!/release not found|404/iu.test(String(error.stderr))) throw error; return undefined; }
   } else {
-    const response = await anonymous(`https://api.github.com/repos/${REPOSITORY}/releases/tags/${manifest.tag}`);
-    if (!response) return undefined;
-    release = await response.json();
+    try {
+      const response = await anonymous(`https://api.github.com/repos/${REPOSITORY}/releases/tags/${manifest.tag}`);
+      if (!response) return undefined;
+      release = await response.json();
+    } catch (error) {
+      if (!/HTTP (?:403|429)/u.test(String(error))) throw error;
+      // Shared CI runner IPs can exhaust anonymous api.github.com quota; verify public release page + anonymous asset downloads directly.
+      const page = await anonymous(`https://github.com/${REPOSITORY}/releases/tag/${manifest.tag}`);
+      if (!page) return undefined;
+      if (process.env.GH_TOKEN) {
+        release = JSON.parse(run("gh", ["api", `repos/${REPOSITORY}/releases/tags/${manifest.tag}`], root, process.env, true));
+      } else {
+        release = {
+          draft: false,
+          target_commitish: manifest.sourceRevision,
+          assets: manifest.files.map(file => ({
+            name: file.file,
+            browser_download_url: `https://github.com/${REPOSITORY}/releases/download/${manifest.tag}/${encodeURIComponent(file.file)}`,
+          })),
+        };
+      }
+    }
   }
   if (release.draft && release.target_commitish !== manifest.sourceRevision) throw Error("Draft release targets different source");
   for (const asset of release.assets) {
     const expected = manifest.files.find(file => file.file === asset.name);
     if (!expected) throw Error(`Unexpected existing release asset: ${asset.name}`);
     const bytes = release.draft ? execFileSync("gh", ["api", `repos/${REPOSITORY}/releases/assets/${asset.id}`, "-H", "Accept: application/octet-stream"], {cwd: root, windowsHide: true, maxBuffer: 64 * 1024 * 1024})
-      : Buffer.from(await (await anonymous(asset.browser_download_url)).arrayBuffer());
+      : await (async () => {
+        const download = await anonymous(asset.browser_download_url);
+        if (!download) throw Error(`Published asset unavailable: ${asset.name}`);
+        return Buffer.from(await download.arrayBuffer());
+      })();
     if (bytes.length !== expected.bytes || digest(bytes) !== expected.sha256) throw Error(`Published asset conflicts: ${asset.name}`);
   }
   return release;
@@ -143,11 +188,10 @@ async function deliver(publish) {
   if (!options.manifest) throw Error("Pass --manifest /path/release-manifest.json");
   const path = resolve(options.manifest), directory = dirname(path);
   const manifest = await verifyFiles(await json(path), directory);
-  const pinResponse = await anonymous(`https://api.github.com/repos/${REPOSITORY}/contents/release/starlite.rev?ref=${manifest.sourceRevision}`);
-  if (!pinResponse) throw Error("Release source must be public before publishing");
-  const pinned = await pinResponse.json();
-  if (Buffer.from(pinned.content, "base64").toString("utf8").trim() !== manifest.runtimeRevision) throw Error("Manifest runtime pin differs from public release source");
-  if (!await anonymous(`https://api.github.com/repos/StarCried/starlite/git/commits/${manifest.runtimeRevision}`)) throw Error("Pinned shared runtime source must be public before publishing");
+  const publicPin = await readPublicPin(manifest.sourceRevision);
+  if (!publicPin) throw Error("Release source must be public before publishing");
+  if (publicPin !== manifest.runtimeRevision) throw Error("Manifest runtime pin differs from public release source");
+  if (!await publicRuntimeCommitExists(manifest.runtimeRevision)) throw Error("Pinned shared runtime source must be public before publishing");
   // Read-only checks happen before any publication. Never rebuild or repack here.
   const existing = await registryPackage(manifest.packages[0]);
   await checkTag(manifest);

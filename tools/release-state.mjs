@@ -102,7 +102,7 @@ export async function verifyFiles(manifest, directory) {
 }
 
 export async function anonymous(url) {
-  const response = await fetch(url, {credentials: "omit", headers: {"Cache-Control": "no-cache"}, signal: AbortSignal.timeout(30_000)});
+  const response = await fetch(url, {credentials: "omit", headers: {"Cache-Control": "no-cache", "User-Agent": "starlite-release"}, signal: AbortSignal.timeout(30_000)});
   if (response.status === 404) return undefined;
   if (!response.ok) throw Error(`Public download failed: HTTP ${response.status} ${url}`);
   return response;

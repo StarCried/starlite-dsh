@@ -34,6 +34,8 @@ Check actual VRM humanoid, blink, and lookAt bindings. Correct filenames or bone
 
 Only idle loops. Other gestures return to idle after one play; state changes can interrupt them. Click and ambient gestures are suppressed while working. Check mappings and Pause animation if a click shows billing but no motion.
 
+If the model mesh is completely frozen (no breathing, tail sway, gaze tracking, or drag inertia) while middle-drag camera orbit and bubbles still work, Windows **Animation effects** (`SPI_GETCLIENTAREAANIMATION`) is likely disabled—either manually or temporarily in memory by remote-desktop tools such as ToDesk or RDP to save bandwidth. WebView2 maps that state to `prefers-reduced-motion: reduce`, and StarLite pauses model animation accordingly. Re-enable **Settings → Accessibility → Visual effects → Animation effects** (or disconnect / disable visual-effect suppression in the remote tool) and animations resume immediately without restarting StarLite.
+
 ## Bubbles, navigation, and billing
 
 Show bubbles off hides all bubbles while preserving animation. Hide session content suppresses private text, questions, and billing. Questions can always be answered in DSH. A failed handoff keeps the bubble draft.

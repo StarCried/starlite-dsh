@@ -149,6 +149,7 @@ dsh plugin --profile web remove dsh-starlite
 - **没有自动出现**：确认当前 Host/profile 已安装并启用插件、系统已有 WebView2；WSL 还需 Windows 互操作。检查 DSH 的插件提示或从托盘打开设置；有另一 Host 正连接时先退出它。
 - **首次下载失败**：检查能否访问清单中固定的 HTTPS 模型地址，稍后重启 DSH 可重试。检查失败不会导入或替换模型，DSH 可以继续使用。
 - **微光显示「待下载」**：选择微光后重启 DSH，插件会自动下载资源。选择「不显示模型」时不会下载。
+- **模型完全不动（无呼吸、摆尾、视线跟随和拖动惯性，但中键仍可旋转视角且气泡正常）**：通常是因为 Windows 系统的「动画效果」处于关闭状态（除了手动在系统设置关闭外，使用 **ToDesk / RDP 等远程控制软件**时，远控程序也可能为了节省带宽而在内存中临时关闭 `ClientAreaAnimation`／视觉效果），导致 WebView2 命中 `prefers-reduced-motion: reduce`，StarLite 遵循系统无障碍偏好自动暂停模型动画。打开 Windows **设置 → 辅助功能 → 视觉效果 → 开启「动画效果」**（或断开远控／关闭远控软件的“禁用视觉效果”选项）后即可立即恢复，无需重启桌宠。
 - **动作、眼球或眨眼不正确**：检查 VRM humanoid、lookAt 和 blink 映射及导出结果。只有文件或骨骼名字正确并不足够，VRM 内必须实际配置对应映射。
 - **程序缓存损坏、重装后仍不出现**：先完全退出所有 DSH 和 StarLite。在 Windows 文件资源管理器打开 `%LOCALAPPDATA%\StarCried\StarLite\companions`，只删除出错的「版本号－哈希」子目录，再启动 DSH，插件会重新准备程序；默认模型尚未缓存时需要重新下载。不要删除 `%APPDATA%\com.starcried.dsh-inochi2d-pet`，那里保存导入模型、映射和偏好。WSL 也使用同一个 Windows 程序缓存，无需重配模型。
 - **余额未配置／不可用**：先确认卡片来源。账号模式检查 DSH 登录状态与网络；API 模式检查官方 API Key 与端点。查询失败后可稍后再次单击；旧版 DSH 未提供账号服务时需升级 DSH，或继续使用 API Key。
